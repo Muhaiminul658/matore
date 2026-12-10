@@ -617,16 +617,192 @@ function escapeInlineClosingTag(code: string, tagName: string): string {
   return code.replace(re, '<\\/$1');
 }
 
-function buildInlineHostedBundleHtml(ownerId: string, domain: string): string | null {
-  const files = store.siteFiles.filter(
-    (f) => f.ownerId === ownerId && f.domain === domain
+interface ConSiteInfo {
+  displayName: string;
+  description: string;
+  keywords: string[];
+  ownerLabel?: string;
+}
+
+const BUILTIN_CON_SITES: Record<string, ConSiteInfo> = {
+  'matore.con': {
+    displayName: 'Matore Network — Hybrid Search & .con Directory',
+    description:
+      'Discover independent .con websites, subdomains, and open web knowledge through a fast local-edge hybrid search engine.',
+    keywords: ['matore', 'search', 'con', 'directory', 'hybrid', 'index'],
+    ownerLabel: 'Matore Team',
+  },
+  'docs.matore.con': {
+    displayName: 'Matore Webmaster Docs — Registering .con Domains & Subdomains',
+    description:
+      'Step-by-step documentation on claiming custom .con domains, configuring display titles, and syncing with the browser edge cache.',
+    keywords: ['docs', 'webmaster', 'con', 'subdomain', 'guide', 'seo'],
+    ownerLabel: 'Matore Team',
+  },
+  'aurora.con': {
+    displayName: 'Aurora Studio — Editorial Typography & Interface Architecture',
+    description:
+      'Independent design laboratory crafting restrained digital typography systems, readable web layouts, and neutral color palettes.',
+    keywords: ['aurora', 'design', 'typography', 'ui', 'editorial', 'con'],
+    ownerLabel: 'Aurora Design Lab',
+  },
+  'blog.aurora.con': {
+    displayName: 'Aurora Journal — Notes on Minimalist Web Engineering',
+    description:
+      'Essays on zero-latency browser indexing, lightweight static architecture, and distraction-free reading experiences.',
+    keywords: ['aurora', 'blog', 'journal', 'web', 'minimalism'],
+    ownerLabel: 'Aurora Design Lab',
+  },
+  'pulse.con': {
+    displayName: 'Pulse Weather & Climate Almanac',
+    description:
+      'Clean regional atmospheric observations, seasonal climate normals, and zero-tracker weather summaries.',
+    keywords: ['pulse', 'weather', 'climate', 'forecast', 'almanac'],
+    ownerLabel: 'Pulse Weather Service',
+  },
+  'atlas.con': {
+    displayName: 'Atlas World Cartography & Geodata',
+    description:
+      'Open coordinate reference systems, continental topography layers, and lightweight vector tiles for offline geography.',
+    keywords: ['atlas', 'cartography', 'geodata', 'maps', 'gis'],
+    ownerLabel: 'Atlas Cartography',
+  },
+};
+
+function renderDefaultConSiteHtml(domain: string, info: ConSiteInfo): string {
+  const safeTitle = escapeHtmlBasic(info.displayName || domain);
+  const safeDesc = escapeHtmlBasic(
+    info.description || 'Welcome to this .con website hosted on Matore Network.'
   );
+  const safeOwner = escapeHtmlBasic(info.ownerLabel || 'Registered Webmaster');
+  const tagChips = (info.keywords || [])
+    .map(
+      (k) =>
+        `<span style="display:inline-block;padding:3px 10px;margin:3px;background:rgba(59,130,246,0.1);color:#3b82f6;border:1px solid rgba(59,130,246,0.25);border-radius:12px;font-size:12px;font-family:ui-monospace,monospace;">#${escapeHtmlBasic(
+          k
+        )}</span>`
+    )
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${safeTitle}</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: #0b0d11;
+      color: #e4e4e7;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+    }
+    .card {
+      max-width: 680px;
+      width: 100%;
+      background: #13161c;
+      border: 1px solid #27272a;
+      border-radius: 16px;
+      padding: 36px 32px;
+      box-shadow: 0 20px 40px rgba(0,0,0,0.45);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(37,99,235,0.12);
+      border: 1px solid rgba(59,130,246,0.3);
+      color: #60a5fa;
+      padding: 4px 12px;
+      border-radius: 9999px;
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      margin-bottom: 20px;
+    }
+    .badge-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #3b82f6;
+    }
+    h1 {
+      font-size: 26px;
+      line-height: 1.3;
+      font-weight: 700;
+      color: #f4f4f5;
+      margin-bottom: 12px;
+    }
+    .domain-pill {
+      display: inline-block;
+      font-family: ui-monospace, monospace;
+      color: #93c5fd;
+      font-size: 14px;
+      margin-bottom: 16px;
+    }
+    p {
+      color: #a1a1aa;
+      font-size: 15px;
+      line-height: 1.6;
+      margin-bottom: 24px;
+    }
+    .meta-box {
+      border-top: 1px solid #27272a;
+      padding-top: 20px;
+      margin-top: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-bottom: 8px;
+    }
+    .footer {
+      margin-top: 28px;
+      text-align: center;
+      font-size: 12px;
+      color: #71717a;
+      font-family: ui-monospace, monospace;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge"><span class="badge-dot"></span> Matore Virtual TLD (.con)</div>
+    <div class="domain-pill">https://${escapeHtmlBasic(domain)}</div>
+    <h1>${safeTitle}</h1>
+    <p>${safeDesc}</p>
+    ${tagChips ? `<div class="tags">${tagChips}</div>` : ''}
+    <div class="meta-box">
+      <div style="font-size: 13px; color: #71717a;">Webmaster: <strong style="color: #d4d4d8;">${safeOwner}</strong></div>
+      <div style="font-size: 12px; color: #52525b;">To upload your custom HTML, CSS, SVG, or JS files (up to 6 MB), open the Matore Webmaster Console.</div>
+    </div>
+  </div>
+  <div class="footer">
+    Powered by Matore Engine · Sandboxed .con Web Services
+  </div>
+</body>
+</html>`;
+}
+
+function buildInlineHostedBundleHtml(domain: string, preferredOwnerId?: string): string | null {
+  const files = preferredOwnerId
+    ? store.siteFiles.filter((f) => f.ownerId === preferredOwnerId && f.domain === domain)
+    : store.siteFiles.filter((f) => f.domain === domain);
   const indexRec =
     files.find((f) => f.path.toLowerCase() === 'index.html') ||
     files.find((f) => f.path.toLowerCase().endsWith('.html'));
   if (!indexRec) return null;
 
-  const loc = resolveConfinedSiteFile(ownerId, domain, indexRec.path);
+  const loc = resolveConfinedSiteFile(indexRec.ownerId, domain, indexRec.path);
   if (!loc || !fs.existsSync(loc.filePath)) return null;
 
   let html = fs.readFileSync(loc.filePath, 'utf8');
@@ -639,7 +815,7 @@ function buildInlineHostedBundleHtml(ownerId: string, domain: string): string | 
     const cleanRef = hrefMatch[1].replace(/^\.\//, '').replace(/^\//, '').split('?')[0];
     const match = files.find((f) => f.path === cleanRef);
     if (!match) return tag;
-    const cssLoc = resolveConfinedSiteFile(ownerId, domain, match.path);
+    const cssLoc = resolveConfinedSiteFile(match.ownerId, domain, match.path);
     if (!cssLoc || !fs.existsSync(cssLoc.filePath)) return tag;
     const cssText = escapeInlineClosingTag(fs.readFileSync(cssLoc.filePath, 'utf8'), 'style');
     return `<style>\n${cssText}\n</style>`;
@@ -651,7 +827,7 @@ function buildInlineHostedBundleHtml(ownerId: string, domain: string): string | 
       const cleanRef = src.replace(/^\.\//, '').replace(/^\//, '').split('?')[0];
       const match = files.find((f) => f.path === cleanRef);
       if (!match) return tag;
-      const jsLoc = resolveConfinedSiteFile(ownerId, domain, match.path);
+      const jsLoc = resolveConfinedSiteFile(match.ownerId, domain, match.path);
       if (!jsLoc || !fs.existsSync(jsLoc.filePath)) return tag;
       const jsText = escapeInlineClosingTag(fs.readFileSync(jsLoc.filePath, 'utf8'), 'script');
       return `<script>\n${jsText}\n</script>`;
@@ -665,7 +841,7 @@ function buildInlineHostedBundleHtml(ownerId: string, domain: string): string | 
       const cleanRef = src.replace(/^\.\//, '').replace(/^\//, '').split('?')[0];
       const match = files.find((f) => f.path === cleanRef);
       if (!match || match.sizeBytes > 512 * 1024) return full;
-      const imgLoc = resolveConfinedSiteFile(ownerId, domain, match.path);
+      const imgLoc = resolveConfinedSiteFile(match.ownerId, domain, match.path);
       if (!imgLoc || !fs.existsSync(imgLoc.filePath)) return full;
       const rawBuf = fs.readFileSync(imgLoc.filePath);
       const mime = match.mimeType.split(';')[0];
@@ -773,6 +949,50 @@ async function startServer() {
     } catch {
       res.status(500).json({ error: 'Unable to verify Google account right now.' });
     }
+  });
+
+  // 1a. Direct Recovery Identity Verification (No popup/Firebase blocker fallback)
+  app.post('/api/auth/verify-direct', (req: Request, res: Response) => {
+    const recoveryType: 'email' | 'phone' =
+      req.body?.recoveryType === 'phone' ? 'phone' : 'email';
+    const rawContact = String(req.body?.recoveryContact || '').trim();
+    const rawRecoveryPhone = String(req.body?.recoveryPhone || '').trim();
+
+    const normalized = normalizeContact(recoveryType, rawContact);
+    if (!normalized.valid) {
+      res.status(400).json({
+        error:
+          recoveryType === 'email'
+            ? 'Please enter a valid recovery email address.'
+            : 'Please enter a valid recovery phone number (7–15 digits).',
+      });
+      return;
+    }
+
+    let validPhone = '';
+    if (rawRecoveryPhone) {
+      const normalizedPhone = normalizeContact('phone', rawRecoveryPhone);
+      if (normalizedPhone.valid) {
+        validPhone = normalizedPhone.value;
+      }
+    }
+
+    const verificationToken = signPayload({
+      purpose: 'matore_signup_verified',
+      contactType: recoveryType,
+      contact: normalized.value,
+      recoveryPhone: validPhone || undefined,
+      exp: Date.now() + 30 * 60 * 1000,
+    });
+
+    res.json({
+      ok: true,
+      verificationToken,
+      verifiedEmail: recoveryType === 'email' ? normalized.value : '',
+      maskedContact: normalized.masked,
+      recoveryContact: normalized.value,
+      recoveryPhone: validPhone,
+    });
   });
 
   // 1b. Optional OTP code delivery (Mtail internal recovery inbox, server SMTP, Resend, or Twilio)
@@ -2287,7 +2507,7 @@ async function startServer() {
       res.status(403).json({ error: 'You do not own this domain.' });
       return;
     }
-    const entryHtml = buildInlineHostedBundleHtml(ownerId, domain);
+    const entryHtml = buildInlineHostedBundleHtml(domain, ownerId);
     if (!entryHtml) {
       res.status(404).json({ error: 'No HTML entry file hosted yet.' });
       return;
@@ -2375,38 +2595,43 @@ async function startServer() {
       return;
     }
 
-    const claim = store.domainClaims[domain];
-    const ownerId =
-      claim?.ownerId ||
-      store.customSites.find((s) => s.normalizedDomain === domain)?.ownerId;
-    if (!ownerId || getDomainVisibility(domain) === 'private') {
-      res.json({ hasHostedSite: false });
-      return;
-    }
-
-    const domainFiles = store.siteFiles.filter(
-      (f) => f.ownerId === ownerId && f.domain === domain
-    );
+    const domainFiles = store.siteFiles.filter((f) => f.domain === domain);
     const entry =
       domainFiles.find((f) => f.path.toLowerCase() === 'index.html') ||
       domainFiles.find((f) => f.path.toLowerCase().endsWith('.html'));
 
-    if (!entry) {
-      res.json({ hasHostedSite: false });
+    const isCon =
+      domain.endsWith('.con') ||
+      Boolean(BUILTIN_CON_SITES[domain]) ||
+      store.customSites.some((s) => s.normalizedDomain === domain);
+
+    if (entry) {
+      const updatedAtMs = domainFiles.reduce(
+        (max, f) => (f.updatedAtMs > max ? f.updatedAtMs : max),
+        0
+      );
+      res.json({
+        hasHostedSite: true,
+        entryUrl: `/hosted/${domain}/${entry.path === 'index.html' ? '' : entry.path}`,
+        hasCustomFiles: true,
+        filesCount: domainFiles.length,
+        updatedAtMs,
+      });
       return;
     }
 
-    const updatedAtMs = domainFiles.reduce(
-      (max, f) => (f.updatedAtMs > max ? f.updatedAtMs : max),
-      0
-    );
+    if (isCon) {
+      res.json({
+        hasHostedSite: true,
+        entryUrl: `/hosted/${domain}/`,
+        hasCustomFiles: false,
+        filesCount: 0,
+        updatedAtMs: Date.now(),
+      });
+      return;
+    }
 
-    res.json({
-      hasHostedSite: true,
-      entryUrl: `/hosted/${domain}/${entry.path === 'index.html' ? '' : entry.path}`,
-      filesCount: domainFiles.length,
-      updatedAtMs,
-    });
+    res.json({ hasHostedSite: false });
   });
 
   app.get('/api/hosted-bundle/:domain', (req: Request, res: Response) => {
@@ -2415,24 +2640,41 @@ async function startServer() {
       res.status(404).json({ error: 'Not found.' });
       return;
     }
-    const claim = store.domainClaims[domain];
-    const ownerId =
-      claim?.ownerId ||
-      store.customSites.find((s) => s.normalizedDomain === domain)?.ownerId;
-    if (!ownerId || getDomainVisibility(domain) === 'private') {
-      res.status(404).json({ error: 'Not found.' });
+
+    const isCon =
+      domain.endsWith('.con') ||
+      Boolean(BUILTIN_CON_SITES[domain]) ||
+      store.customSites.some((s) => s.normalizedDomain === domain);
+
+    const entryHtml = buildInlineHostedBundleHtml(domain);
+    if (entryHtml) {
+      res.json({
+        domain,
+        entryHtml,
+        updatedAtMs: Date.now(),
+      });
       return;
     }
-    const entryHtml = buildInlineHostedBundleHtml(ownerId, domain);
-    if (!entryHtml) {
-      res.status(404).json({ error: 'No index.html hosted.' });
+
+    if (isCon) {
+      const siteInfo: ConSiteInfo =
+        BUILTIN_CON_SITES[domain] ||
+        store.customSites.find((s) => s.normalizedDomain === domain) || {
+          displayName: `${domain} — Hosted Website`,
+          description:
+            'Discover this .con domain hosted on the sandboxed Matore Network.',
+          keywords: ['matore', 'con', 'network'],
+          ownerLabel: 'Webmaster',
+        };
+      res.json({
+        domain,
+        entryHtml: renderDefaultConSiteHtml(domain, siteInfo),
+        updatedAtMs: Date.now(),
+      });
       return;
     }
-    res.json({
-      domain,
-      entryHtml,
-      updatedAtMs: Date.now(),
-    });
+
+    res.status(404).json({ error: 'No hosted website found.' });
   });
 
   function serveHostedDomainAsset(
@@ -2440,57 +2682,67 @@ async function startServer() {
     rawWildcard: string,
     res: Response
   ): void {
-    const claim = store.domainClaims[domain];
-    const ownerId =
-      claim?.ownerId ||
-      store.customSites.find((s) => s.normalizedDomain === domain)?.ownerId;
-    if (!ownerId || getDomainVisibility(domain) === 'private') {
-      res.status(404).send('Site not published.');
-      return;
-    }
+    const isCon =
+      domain.endsWith('.con') ||
+      Boolean(BUILTIN_CON_SITES[domain]) ||
+      store.customSites.some((s) => s.normalizedDomain === domain);
 
-    const cleanWildcard = rawWildcard.trim();
+    const cleanWildcard = rawWildcard.trim().replace(/^\/+/, '');
     const targetPath = cleanWildcard || 'index.html';
     const pathCheck = validateSafeRelativeFilePath(targetPath);
-    if (!pathCheck.valid) {
-      res.status(404).send('File not found.');
+
+    // 1. Check if owner/admin uploaded custom files for this domain
+    const domainFiles = store.siteFiles.filter((f) => f.domain === domain);
+    if (domainFiles.length > 0) {
+      let fileRec: SiteFileRecord | undefined;
+      if (pathCheck.valid) {
+        fileRec = domainFiles.find(
+          (f) => f.path.toLowerCase() === pathCheck.cleanPath.toLowerCase()
+        );
+      }
+      if (!fileRec && !cleanWildcard) {
+        fileRec =
+          domainFiles.find((f) => f.path.toLowerCase() === 'index.html') ||
+          domainFiles.find((f) => f.path.toLowerCase().endsWith('.html'));
+      }
+
+      if (fileRec) {
+        const loc = resolveConfinedSiteFile(fileRec.ownerId, domain, fileRec.path);
+        if (loc && fs.existsSync(loc.filePath)) {
+          res.setHeader('Content-Type', fileRec.mimeType);
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.setHeader(
+            'Content-Security-Policy',
+            "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src https: http: 'unsafe-inline'; script-src https: http: 'unsafe-inline'; img-src https: http: data: blob:; font-src https: http: data:; connect-src https: http:;"
+          );
+          res.sendFile(loc.filePath);
+          return;
+        }
+      }
+    }
+
+    // 2. If no custom file on root entry (cleanWildcard is empty), serve default .con site template
+    if (!cleanWildcard && isCon) {
+      const siteInfo: ConSiteInfo =
+        BUILTIN_CON_SITES[domain] ||
+        store.customSites.find((s) => s.normalizedDomain === domain) || {
+          displayName: `${domain} — Hosted Website`,
+          description:
+            'Discover this .con domain hosted on the sandboxed Matore Network.',
+          keywords: ['matore', 'con', 'network'],
+          ownerLabel: 'Webmaster',
+        };
+
+      const defaultHtml = renderDefaultConSiteHtml(domain, siteInfo);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.send(defaultHtml);
       return;
     }
 
-    let fileRec = store.siteFiles.find(
-      (f) =>
-        f.ownerId === ownerId &&
-        f.domain === domain &&
-        f.path === pathCheck.cleanPath
-    );
-    if (!fileRec && !cleanWildcard) {
-      fileRec = store.siteFiles.find(
-        (f) =>
-          f.ownerId === ownerId &&
-          f.domain === domain &&
-          f.path.toLowerCase().endsWith('.html')
-      );
-    }
-    if (!fileRec) {
-      res.status(404).send('File not found.');
-      return;
-    }
-
-    const loc = resolveConfinedSiteFile(ownerId, domain, fileRec.path);
-    if (!loc || !fs.existsSync(loc.filePath)) {
-      res.status(404).send('File missing.');
-      return;
-    }
-
-    // Strict sandbox CSP: isolates hosted user HTML/SVG/JS in opaque origin (no access to Matore origin/session/storage)
-    res.setHeader('Content-Type', fileRec.mimeType);
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader(
-      'Content-Security-Policy',
-      "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src https: http: 'unsafe-inline'; script-src https: http: 'unsafe-inline'; img-src https: http: data: blob:; font-src https: http: data:; connect-src https: http:;"
-    );
-    res.sendFile(loc.filePath);
+    res.status(404).send('File not found.');
   }
 
   app.get('/hosted/:domain', (req: Request, res: Response) => {

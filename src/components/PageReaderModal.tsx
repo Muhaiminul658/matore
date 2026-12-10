@@ -161,13 +161,25 @@ export const PageReaderModal: React.FC<PageReaderModalProps> = ({
 
   if (!result) return null;
 
-  const rawDestinationUrl =
-    !result.isConDomain && result.targetUrl
-      ? result.targetUrl
-      : result.targetUrl || result.url;
-  const safeDestinationUrl = toSafeHttpUrl(rawDestinationUrl);
+  const isCon =
+    result.isConDomain ||
+    result.displayDomain.endsWith('.con') ||
+    result.url.includes('.con');
+  const cleanDomain = (extractHostname(result.url) || result.displayDomain)
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .toLowerCase();
 
-  const hasHostedWebsite = Boolean(hostedEntryUrl || deviceBundleHtml);
+  const rawDestinationUrl = isCon
+    ? `/hosted/${cleanDomain}/`
+    : (!result.isConDomain && result.targetUrl
+      ? result.targetUrl
+      : result.targetUrl || result.url);
+  const safeDestinationUrl = isCon
+    ? `/hosted/${cleanDomain}/`
+    : toSafeHttpUrl(rawDestinationUrl);
+
+  const hasHostedWebsite = Boolean(hostedEntryUrl || deviceBundleHtml || isCon);
 
   return (
     <div
@@ -345,8 +357,7 @@ export const PageReaderModal: React.FC<PageReaderModalProps> = ({
                   Back to Results
                 </button>
 
-                {(!result.isConDomain || result.targetUrl) &&
-                  safeDestinationUrl &&
+                {safeDestinationUrl &&
                   (onOpenInBrowser ? (
                     <button
                       type="button"

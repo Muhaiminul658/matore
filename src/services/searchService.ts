@@ -62,15 +62,16 @@ type WikipediaOpenSearchResponse = [
 const DDG_SUPPLEMENT_THRESHOLD = 4;
 
 function siteToUnifiedResult(site: IndexedSiteRecord, score: number): UnifiedSearchResult {
+  const isCon = site.isConDomain || site.normalizedDomain.endsWith('.con');
   return {
     id: `edge_${site.normalizedDomain}`,
     title: site.displayName,
-    url: site.url,
+    url: isCon ? `/hosted/${site.normalizedDomain}/` : site.url,
     displayDomain: formatBreadcrumbUrl(site.url),
     snippet: site.description,
     source: 'edge',
-    isConDomain: site.isConDomain,
-    targetUrl: site.targetUrl || undefined,
+    isConDomain: isCon,
+    targetUrl: isCon ? `/hosted/${site.normalizedDomain}/` : (site.targetUrl || undefined),
     keywords: site.keywords,
     score,
   };
@@ -577,21 +578,24 @@ export async function resolveDirectWebsiteEntry(
   }
 
   if (edgeSite) {
+    if (edgeSite.isConDomain || edgeSite.normalizedDomain.endsWith('.con')) {
+      return {
+        action: 'navigate',
+        url: `/hosted/${edgeSite.normalizedDomain}/`,
+      };
+    }
     const safeTarget = toSafeHttpUrl(edgeSite.targetUrl);
     if (safeTarget) {
       return { action: 'navigate', url: safeTarget };
     }
-    if (edgeSite.isConDomain) {
-      return {
-        action: 'open_modal',
-        result: siteToUnifiedResult(edgeSite, 1200),
-      };
-    }
   }
 
-  // Unregistered .con domains cannot resolve via public DNS; show search results/console prompt instead
+  // Any .con domain entered directly (e.g. "aurora.con", "mysite.con") navigates directly to hosted viewer
   if (parsedAny.isConDomain) {
-    return null;
+    return {
+      action: 'navigate',
+      url: `/hosted/${parsedAny.normalizedDomain}/`,
+    };
   }
 
   const safeDirectUrl = toSafeHttpUrl(parsedAny.canonicalUrl);

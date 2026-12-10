@@ -22,9 +22,15 @@ export const SearchResultItem: React.FC<SearchResultItemProps> = ({
   onOpenResult,
 }) => {
   const [faviconFailed, setFaviconFailed] = useState(false);
+  const isConDomain =
+    result.isConDomain ||
+    result.displayDomain.endsWith('.con') ||
+    result.url.includes('.con');
+
   const rawHref =
-    !result.isConDomain && result.targetUrl ? result.targetUrl : result.url;
-  const hostname = getHostname(rawHref);
+    !isConDomain && result.targetUrl ? result.targetUrl : result.url;
+  const hostname = getHostname(rawHref) || result.displayDomain;
+  const cleanDomain = hostname.replace(/^https?:\/\//i, '').split('/')[0].toLowerCase();
 
   useEffect(() => {
     setFaviconFailed(false);
@@ -35,7 +41,9 @@ export const SearchResultItem: React.FC<SearchResultItemProps> = ({
       ? `/api/site-icon?url=${encodeURIComponent(rawHref)}`
       : '';
 
-  const href = toSafeHttpUrl(rawHref) || '#';
+  const destinationHref = isConDomain
+    ? `/hosted/${cleanDomain}/`
+    : (toSafeHttpUrl(rawHref) || '#');
 
   return (
     <article className="group py-3.5">
@@ -76,7 +84,7 @@ export const SearchResultItem: React.FC<SearchResultItemProps> = ({
 
       <h3 className="text-[19px] leading-snug font-medium tracking-[-0.01em] mb-1">
         <a
-          href={href}
+          href={destinationHref}
           target="_blank"
           rel="noopener noreferrer"
           className="text-blue-700 dark:text-blue-400 hover:underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-sm"

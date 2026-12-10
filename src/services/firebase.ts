@@ -15,7 +15,6 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { firebaseConfig } from '../config/searchConfig';
-import { handleFirestoreError, OperationType } from './firestoreErrors';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
@@ -43,7 +42,9 @@ if (typeof window !== 'undefined') {
 
 export async function signInWithGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
-  await ensureUserProfile(result.user);
+  void ensureUserProfile(result.user).catch((err) => {
+    console.warn('Profile sync warning on signInWithGoogle:', err);
+  });
   return result.user;
 }
 
@@ -51,7 +52,9 @@ export async function verifyWithGooglePopup(): Promise<User> {
   const verifyProvider = new GoogleAuthProvider();
   verifyProvider.setCustomParameters({ prompt: 'select_account' });
   const result = await signInWithPopup(auth, verifyProvider);
-  await ensureUserProfile(result.user);
+  void ensureUserProfile(result.user).catch((err) => {
+    console.warn('Profile sync warning on verifyWithGooglePopup:', err);
+  });
   return result.user;
 }
 
@@ -61,6 +64,7 @@ export async function logOut(): Promise<void> {
 
 /**
  * Ensures the signed-in webmaster has a compliant private profile document in /users/{uid}.
+ * Non-blocking: failures log a warning and never crash the authentication or signup flow.
  */
 export async function ensureUserProfile(user: User): Promise<void> {
   if (!user.emailVerified) return;
@@ -93,6 +97,7 @@ export async function ensureUserProfile(user: User): Promise<void> {
       );
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, userPath);
+    // Non-fatal profile cache failure: log warning without crashing caller
+    console.warn('Profile write warning for user:', userPath, error);
   }
 }

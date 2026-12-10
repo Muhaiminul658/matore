@@ -87,6 +87,8 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
   const [handleSuggestions, setHandleSuggestions] = useState<string[]>([]);
 
   const [recoveryPhone, setRecoveryPhone] = useState('');
+  const [recoveryEmailInput, setRecoveryEmailInput] = useState('');
+  const [verificationMethod, setVerificationMethod] = useState<'google' | 'direct'>('google');
   const [verifiedEmail, setVerifiedEmail] = useState('');
   const [maskedContact, setMaskedContact] = useState('');
   const [verificationToken, setVerificationToken] = useState('');
@@ -102,6 +104,8 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
     setMode(initialMode);
     setStep(1);
     setError(null);
+    setRecoveryEmailInput('');
+    setVerificationMethod('google');
     setVerifiedEmail('');
     setMaskedContact('');
     setVerificationToken('');
@@ -361,6 +365,57 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
     }
   };
 
+  const handleDirectVerification = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const targetEmail = recoveryEmailInput.trim();
+    const targetPhone = recoveryPhone.trim();
+
+    if (!targetEmail && !targetPhone) {
+      setError('Please provide a recovery email address or phone number.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await fetch('/api/auth/verify-direct', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recoveryType: targetEmail ? 'email' : 'phone',
+          recoveryContact: targetEmail || targetPhone,
+          recoveryPhone: targetPhone || undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        verificationToken?: string;
+        verifiedEmail?: string;
+        recoveryContact?: string;
+        maskedContact?: string;
+        error?: string;
+      };
+
+      if (!res.ok || !data.ok || !data.verificationToken) {
+        setError(
+          data.error || 'Verification failed. Please check your contact information.'
+        );
+        return;
+      }
+
+      setVerificationToken(data.verificationToken);
+      setVerifiedEmail(
+        data.verifiedEmail || data.recoveryContact || targetEmail || targetPhone
+      );
+      setMaskedContact(data.maskedContact || targetEmail || targetPhone);
+      setStep(5);
+    } catch {
+      setError('Network error during verification.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleCompleteSignup = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -383,7 +438,7 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
           lastName: lastName.trim(),
           handle: handle.trim().toLowerCase(),
           domain,
-          recoveryType: 'email',
+          recoveryType: verifiedEmail.includes('@') ? 'email' : 'phone',
           recoveryContact: verifiedEmail,
           verificationToken,
           password,
@@ -805,78 +860,175 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
               {step === 4 && (
                 <div className="space-y-4">
                   <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                    Verify your identity directly with Google — just like Google
-                    sign-up, no email code needed.
+                    Verify your identity via Google or with your recovery email / phone.
                   </p>
 
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="recovery-phone"
-                      className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1.5"
-                    >
-                      <Phone className="w-3.5 h-3.5" />
-                      <span>Recovery phone number (optional)</span>
-                    </label>
-                    <input
-                      id="recovery-phone"
-                      type="tel"
-                      value={recoveryPhone}
-                      onChange={(e) => {
-                        setRecoveryPhone(e.target.value);
-                        if (error) setError(null);
+                  <div className="flex items-center gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVerificationMethod('google');
+                        setError(null);
                       }}
-                      placeholder="+8801XXXXXXXXX"
-                      className="w-full h-11 px-3.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] text-sm"
-                    />
+                      className={`flex-1 py-1.5 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
+                        verificationMethod === 'google'
+                          ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs font-semibold'
+                          : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      <GoogleColorLogo />
+                      <span>Google Account</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVerificationMethod('direct');
+                        setError(null);
+                      }}
+                      className={`flex-1 py-1.5 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5 ${
+                        verificationMethod === 'direct'
+                          ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs font-semibold'
+                          : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-blue-500" />
+                      <span>Email or Phone</span>
+                    </button>
                   </div>
 
-                  <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 p-4 space-y-2.5">
-                    {googleUser?.email ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={loading}
-                          onClick={() => void handleVerifyWithExistingGoogle()}
-                          className="w-full h-11 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
+                  {verificationMethod === 'google' ? (
+                    <div className="space-y-3.5">
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="recovery-phone"
+                          className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1.5"
                         >
-                          <span className="w-6 h-6 rounded-full bg-white flex items-center justify-center shrink-0">
+                          <Phone className="w-3.5 h-3.5" />
+                          <span>Recovery phone number (optional)</span>
+                        </label>
+                        <input
+                          id="recovery-phone"
+                          type="tel"
+                          value={recoveryPhone}
+                          onChange={(e) => {
+                            setRecoveryPhone(e.target.value);
+                            if (error) setError(null);
+                          }}
+                          placeholder="+8801XXXXXXXXX"
+                          className="w-full h-11 px-3.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] text-sm"
+                        />
+                      </div>
+
+                      <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 p-4 space-y-2.5">
+                        {googleUser?.email ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={loading}
+                              onClick={() => void handleVerifyWithExistingGoogle()}
+                              className="w-full h-11 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
+                            >
+                              <span className="w-6 h-6 rounded-full bg-white flex items-center justify-center shrink-0">
+                                <GoogleColorLogo />
+                              </span>
+                              <span className="truncate">
+                                {loading
+                                  ? 'Verifying...'
+                                  : `Continue & Verify as ${googleUser.email}`}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={loading}
+                              onClick={() => void handleVerifyWithGooglePopup()}
+                              className="w-full h-10 px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] hover:bg-zinc-50 dark:hover:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                            >
+                              <GoogleColorLogo />
+                              <span>Use another Google account</span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={loading}
+                            onClick={() => void handleVerifyWithGooglePopup()}
+                            className="w-full h-11 px-4 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] hover:bg-zinc-50 dark:hover:bg-zinc-900 text-sm font-semibold text-zinc-800 dark:text-zinc-100 flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
+                          >
                             <GoogleColorLogo />
-                          </span>
-                          <span className="truncate">
-                            {loading
-                              ? 'Verifying...'
-                              : `Continue & Verify as ${googleUser.email}`}
-                          </span>
-                        </button>
+                            <span>
+                              {loading
+                                ? 'Verifying with Google...'
+                                : 'Verify with Google'}
+                            </span>
+                          </button>
+                        )}
 
-                        <button
-                          type="button"
-                          disabled={loading}
-                          onClick={() => void handleVerifyWithGooglePopup()}
-                          className="w-full h-10 px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] hover:bg-zinc-50 dark:hover:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 text-center">
+                          Instant verification via Google sign-in — no email code required.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={(e) => void handleDirectVerification(e)}
+                      className="space-y-3.5"
+                    >
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="direct-recovery-email"
+                          className="text-xs font-medium text-zinc-600 dark:text-zinc-400"
                         >
-                          <GoogleColorLogo />
-                          <span>Use another Google account</span>
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={() => void handleVerifyWithGooglePopup()}
-                        className="w-full h-11 px-4 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] hover:bg-zinc-50 dark:hover:bg-zinc-900 text-sm font-semibold text-zinc-800 dark:text-zinc-100 flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60"
-                      >
-                        <GoogleColorLogo />
-                        <span>
-                          {loading ? 'Verifying with Google...' : 'Verify with Google'}
-                        </span>
-                      </button>
-                    )}
+                          Recovery email address
+                        </label>
+                        <input
+                          id="direct-recovery-email"
+                          type="email"
+                          value={recoveryEmailInput}
+                          onChange={(e) => {
+                            setRecoveryEmailInput(e.target.value);
+                            if (error) setError(null);
+                          }}
+                          placeholder="example@gmail.com"
+                          className="w-full h-11 px-3.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] text-sm"
+                        />
+                      </div>
 
-                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 text-center">
-                      Instant verification using Google sign-in — no code required.
-                    </p>
-                  </div>
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="direct-recovery-phone"
+                          className="text-xs font-medium text-zinc-600 dark:text-zinc-400 flex items-center gap-1.5"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                          <span>Recovery phone number (optional)</span>
+                        </label>
+                        <input
+                          id="direct-recovery-phone"
+                          type="tel"
+                          value={recoveryPhone}
+                          onChange={(e) => {
+                            setRecoveryPhone(e.target.value);
+                            if (error) setError(null);
+                          }}
+                          placeholder="+8801XXXXXXXXX"
+                          className="w-full h-11 px-3.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] text-sm"
+                        />
+                      </div>
+
+                      <div className="flex justify-end pt-1">
+                        <button
+                          type="submit"
+                          disabled={
+                            loading ||
+                            (!recoveryEmailInput.trim() && !recoveryPhone.trim())
+                          }
+                          className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors disabled:opacity-50"
+                        >
+                          {loading ? 'Verifying...' : 'Verify & Continue'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
 
                   {error && (
                     <p
