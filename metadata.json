@@ -1,0 +1,6 @@
+{
+  "name": "Matore Search",
+  "description": "A clean, fast hybrid search engine blending live web results with custom .con domains, root domains, and subdomains indexed via Firebase and a client-side Local Edge Engine.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
