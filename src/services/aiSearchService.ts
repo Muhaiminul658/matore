@@ -46,7 +46,7 @@ export async function fetchDataSavingAiAnswer(
     return null;
   }
 
-  const normalizedKey = `ai_v2:${trimmed.toLowerCase().replace(/\s+/g, ' ')}`;
+  const normalizedKey = `ai_v3:${trimmed.toLowerCase().replace(/\s+/g, ' ')}`;
   const localCached = await edgeEngine.getCachedWebResults<AiSearchAnswer>(normalizedKey);
   if (localCached && Array.isArray(localCached[0]?.lines) && localCached[0].lines.length > 0) {
     return {
@@ -96,7 +96,7 @@ export async function fetchDataSavingAiAnswer(
             domain: String(s?.domain || '').trim(),
           }))
           .filter((s) => Boolean(s.url && s.domain))
-          .slice(0, 3)
+          .slice(0, 2)
       : [];
 
     const result: AiSearchAnswer = {

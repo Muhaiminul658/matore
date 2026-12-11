@@ -652,13 +652,9 @@ function MatoreSearchApp() {
                       type="button"
                       onClick={navigateHome}
                       aria-label="Return to Matore Search home"
-                      className="font-display text-2xl font-bold tracking-[-0.04em] text-zinc-900 dark:text-zinc-50 shrink-0 whitespace-nowrap inline-flex items-baseline"
+                      className="shrink-0 whitespace-nowrap inline-flex items-baseline cursor-pointer"
                     >
-                      <span>Matore</span>
-                      <span
-                        aria-hidden="true"
-                        className="inline-block w-2 h-2 ml-0.5 rounded-[1.5px] bg-blue-600 dark:bg-blue-400"
-                      />
+                      <AnimatedMatoreLogo variant="compact" />
                     </button>
 
                     <div className="flex-1 max-w-[640px]">

@@ -109,8 +109,7 @@ export const AiAnswerCard: React.FC<AiAnswerCardProps> = ({
           {loading ? (
             <div className="space-y-2 py-0.5 animate-pulse" aria-busy="true">
               <div className="h-3.5 w-full bg-zinc-200/80 dark:bg-zinc-800 rounded" />
-              <div className="h-3.5 w-11/12 bg-zinc-200/70 dark:bg-zinc-800/80 rounded" />
-              <div className="h-3.5 w-3/4 bg-zinc-200/60 dark:bg-zinc-800/70 rounded" />
+              <div className="h-3.5 w-4/5 bg-zinc-200/70 dark:bg-zinc-800/80 rounded" />
             </div>
           ) : error ? (
             <p className="text-xs text-amber-700 dark:text-amber-300 leading-relaxed">

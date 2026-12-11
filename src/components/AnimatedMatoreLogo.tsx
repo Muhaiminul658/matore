@@ -11,11 +11,18 @@ const PHASE2_END = 3350;
 const LETTER_STEP_MS = (PHASE2_END - PHASE1_END) / LETTERS.length; // ~483.3ms each
 
 // Four corner directions for mini-square blocks converging into each letter
-const MERGE_CORNERS: ReadonlyArray<readonly [number, number]> = [
+const HERO_MERGE_CORNERS: ReadonlyArray<readonly [number, number]> = [
   [-15, -18],
   [15, -16],
   [-14, 14],
   [14, 13],
+];
+
+const COMPACT_MERGE_CORNERS: ReadonlyArray<readonly [number, number]> = [
+  [-7, -9],
+  [7, -8],
+  [-7, 7],
+  [7, 6],
 ];
 
 function clamp01(v: number): number {
@@ -38,8 +45,17 @@ interface SlotMetrics {
   baselineY: number;
 }
 
-export const AnimatedMatoreLogo: React.FC = () => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
+interface AnimatedMatoreLogoProps {
+  variant?: 'hero' | 'compact';
+}
+
+export const AnimatedMatoreLogo: React.FC<AnimatedMatoreLogoProps> = ({
+  variant = 'hero',
+}) => {
+  const isCompact = variant === 'compact';
+  const mergeCorners = isCompact ? COMPACT_MERGE_CORNERS : HERO_MERGE_CORNERS;
+
+  const containerRef = useRef<HTMLSpanElement | null>(null);
   const letterRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const restingSquareRef = useRef<HTMLSpanElement | null>(null);
 
@@ -74,7 +90,7 @@ export const AnimatedMatoreLogo: React.FC = () => {
       void document.fonts.ready.then(() => measureSlots());
     }
     return () => window.removeEventListener('resize', onResize);
-  }, []);
+  }, [variant]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -122,7 +138,9 @@ export const AnimatedMatoreLogo: React.FC = () => {
   let heroSquareStyle: React.CSSProperties | null = null;
   if (animating && metrics) {
     const { letterCenters, squareCenter, baselineY } = metrics;
-    const centerYOffset = -Math.max(12, baselineY * 0.25);
+    const centerYOffset = isCompact
+      ? -Math.max(5, baselineY * 0.22)
+      : -Math.max(12, baselineY * 0.25);
 
     let x = squareCenter;
     let y = baselineY;
@@ -136,7 +154,7 @@ export const AnimatedMatoreLogo: React.FC = () => {
       const easeX = easeInOutQuad(p);
       x = squareCenter + (letterCenters[0] - squareCenter) * easeX;
       const arc = Math.sin(p * Math.PI);
-      y = baselineY + centerYOffset * p - 52 * arc;
+      y = baselineY + centerYOffset * p - (isCompact ? 16 : 52) * arc;
       rotateDeg = -180 * easeX;
       const stretch = 1 + 0.14 * arc;
       scaleX = stretch;
@@ -153,17 +171,24 @@ export const AnimatedMatoreLogo: React.FC = () => {
       const fromX = idx === 0 ? letterCenters[0] : letterCenters[idx - 1];
       const toX = letterCenters[idx];
 
-      // First 55% hops to target center, remaining 45% settles with small bounce
+      // First 58% hops to target center, remaining 42% settles with small bounce
       if (localP < 0.58) {
         const hopP = localP / 0.58;
         x = fromX + (toX - fromX) * easeInOutQuad(hopP);
         const hopArc = Math.sin(hopP * Math.PI);
-        y = baselineY + centerYOffset - (idx === 0 ? 22 : 34) * hopArc;
+        const hopAmp = isCompact
+          ? idx === 0
+            ? 8
+            : 12
+          : idx === 0
+            ? 22
+            : 34;
+        y = baselineY + centerYOffset - hopAmp * hopArc;
         rotateDeg = (idx % 2 === 0 ? 1 : -1) * 90 * hopP;
       } else {
         const settleP = (localP - 0.58) / 0.42;
         x = toX;
-        const impactBounce = Math.sin(settleP * Math.PI) * 7;
+        const impactBounce = Math.sin(settleP * Math.PI) * (isCompact ? 3.5 : 7);
         y = baselineY + centerYOffset - impactBounce;
         // Squash right at impact then spring back
         if (settleP < 0.35) {
@@ -184,7 +209,7 @@ export const AnimatedMatoreLogo: React.FC = () => {
         y =
           baselineY +
           centerYOffset * (1 - hp) -
-          30 * Math.sin(hp * Math.PI);
+          (isCompact ? 12 : 30) * Math.sin(hp * Math.PI);
         rotateDeg = 90 * hp;
       } else {
         const landP = (p - 0.72) / 0.28;
@@ -203,15 +228,11 @@ export const AnimatedMatoreLogo: React.FC = () => {
     };
   }
 
-  return (
-    <h1
-      aria-label="Matore"
-      className="font-display text-5xl sm:text-6xl font-bold tracking-[-0.04em] text-zinc-900 dark:text-zinc-50 select-none mb-8"
+  const content = (
+    <span
+      ref={containerRef}
+      className="relative inline-flex items-baseline"
     >
-      <div
-        ref={containerRef}
-        className="relative inline-flex items-baseline"
-      >
         {LETTERS.map((char, idx) => {
           let letterOpacity = 1;
           let letterScale = 1;
@@ -238,7 +259,7 @@ export const AnimatedMatoreLogo: React.FC = () => {
                   appearP < 0.65
                     ? 0.55 + 0.53 * (appearP / 0.65)
                     : 1.08 - 0.08 * ((appearP - 0.65) / 0.35);
-                letterY = (1 - eased) * 5;
+                letterY = (1 - eased) * (isCompact ? 2.5 : 5);
               }
             }
           }
@@ -255,6 +276,10 @@ export const AnimatedMatoreLogo: React.FC = () => {
               mergeProgress = clamp01((localP - 0.08) / 0.52);
             }
           }
+
+          const miniSquareClass = isCompact
+            ? 'w-1 h-1 rounded-[1px]'
+            : 'w-2 h-2 rounded-[1.5px]';
 
           return (
             <span
@@ -279,10 +304,10 @@ export const AnimatedMatoreLogo: React.FC = () => {
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 flex items-center justify-center"
                 >
-                  {MERGE_CORNERS.map(([dx, dy], cIdx) => (
+                  {mergeCorners.map(([dx, dy], cIdx) => (
                     <span
                       key={cIdx}
-                      className="absolute w-2 h-2 rounded-[1.5px] bg-blue-500/75 dark:bg-blue-400/75"
+                      className={`absolute ${miniSquareClass} bg-blue-500/75 dark:bg-blue-400/75`}
                       style={{
                         transform: `translate(${dx}px, ${dy}px) scale(${
                           elapsedMs < PHASE1_END
@@ -300,18 +325,19 @@ export const AnimatedMatoreLogo: React.FC = () => {
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 flex items-center justify-center"
                 >
-                  {MERGE_CORNERS.map(([dx, dy], cIdx) => {
+                  {mergeCorners.map(([dx, dy], cIdx) => {
                     const eased = easeInOutQuad(mergeProgress!);
                     const curX = dx * (1 - eased);
                     const curY = dy * (1 - eased);
                     const curScale = 1 - 0.35 * eased;
-                    const curOpacity = mergeProgress! > 0.78
-                      ? 1 - (mergeProgress! - 0.78) / 0.22
-                      : 1;
+                    const curOpacity =
+                      mergeProgress! > 0.78
+                        ? 1 - (mergeProgress! - 0.78) / 0.22
+                        : 1;
                     return (
                       <span
                         key={cIdx}
-                        className="absolute w-2 h-2 rounded-[1.5px] bg-blue-600 dark:bg-blue-400 shadow-xs"
+                        className={`absolute ${miniSquareClass} bg-blue-600 dark:bg-blue-400 shadow-xs`}
                         style={{
                           opacity: clamp01(curOpacity),
                           transform: `translate(${curX.toFixed(1)}px, ${curY.toFixed(
@@ -331,7 +357,11 @@ export const AnimatedMatoreLogo: React.FC = () => {
         <span
           ref={restingSquareRef}
           aria-hidden="true"
-          className="inline-block w-3 h-3 sm:w-3.5 sm:h-3.5 ml-1 rounded-[2px] bg-blue-600 dark:bg-blue-400 align-baseline"
+          className={
+            isCompact
+              ? 'inline-block w-2 h-2 ml-0.5 rounded-[1.5px] bg-blue-600 dark:bg-blue-400 align-baseline'
+              : 'inline-block w-3 h-3 sm:w-3.5 sm:h-3.5 ml-1 rounded-[2px] bg-blue-600 dark:bg-blue-400 align-baseline'
+          }
           style={{
             opacity: animating && metrics ? 0 : 1,
           }}
@@ -341,11 +371,34 @@ export const AnimatedMatoreLogo: React.FC = () => {
         {animating && heroSquareStyle && (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-[2px] bg-blue-600 dark:bg-blue-400 shadow-sm will-change-transform"
+            className={
+              isCompact
+                ? 'pointer-events-none absolute w-2 h-2 rounded-[1.5px] bg-blue-600 dark:bg-blue-400 shadow-sm will-change-transform'
+                : 'pointer-events-none absolute w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-[2px] bg-blue-600 dark:bg-blue-400 shadow-sm will-change-transform'
+            }
             style={heroSquareStyle}
           />
         )}
-      </div>
+      </span>
+  );
+
+  if (isCompact) {
+    return (
+      <span
+        aria-label="Matore"
+        className="font-display text-2xl font-bold tracking-[-0.04em] text-zinc-900 dark:text-zinc-50 select-none inline-flex items-baseline"
+      >
+        {content}
+      </span>
+    );
+  }
+
+  return (
+    <h1
+      aria-label="Matore"
+      className="font-display text-5xl sm:text-6xl font-bold tracking-[-0.04em] text-zinc-900 dark:text-zinc-50 select-none mb-8"
+    >
+      {content}
     </h1>
   );
 };

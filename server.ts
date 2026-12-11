@@ -4522,14 +4522,14 @@ async function startServer() {
       const cleanSnippet = item.snippet.replace(/\s+/g, ' ').trim();
       const normUrl = item.url.replace(/\/$/, '').toLowerCase();
       if (!cleanSnippet || seenUrls.has(normUrl) || seenHosts.has(item.domain)) return;
-      if (evidence.length >= 3) return;
+      if (evidence.length >= 2) return;
       seenUrls.add(normUrl);
       seenHosts.add(item.domain);
       evidence.push({
-        title: item.title.slice(0, 80),
+        title: item.title.slice(0, 72),
         url: item.url,
         domain: item.domain,
-        snippet: cleanSnippet.slice(0, 340),
+        snippet: cleanSnippet.slice(0, 240),
       });
     };
 
@@ -4538,9 +4538,9 @@ async function startServer() {
       .split(/\s+/)
       .map((t) => t.replace(/[^\p{L}\p{N}]/gu, ''))
       .filter((t) => t.length >= 2)
-      .slice(0, 6);
+      .slice(0, 5);
 
-    // 1. Check Matore public indexed custom/.con sites (0 external network cost)
+    // 1. Check Matore public indexed custom/.con sites first (0 external network cost)
     if (topicTokens.length > 0) {
       const matchedSites = store.customSites
         .filter((s) => s.visibility === 'public')
@@ -4560,8 +4560,8 @@ async function startServer() {
         if (htmlEntry) {
           const loc = resolveConfinedSiteFile(htmlEntry.ownerId, resolvedDomain, htmlEntry.path);
           if (loc && fs.existsSync(loc.filePath)) {
-            const rawHtml = fs.readFileSync(loc.filePath, 'utf8').slice(0, 12000);
-            const extracted = stripCompactHtmlToText(rawHtml, 300);
+            const rawHtml = fs.readFileSync(loc.filePath, 'utf8').slice(0, 8000);
+            const extracted = stripCompactHtmlToText(rawHtml, 240);
             if (extracted) snippet = `${site.description} ${extracted}`;
           }
         }
@@ -4574,11 +4574,16 @@ async function startServer() {
       }
     }
 
-    // 2. Query compact JSON APIs across distinct websites with strict timeout
+    if (evidence.length >= 2) {
+      return evidence.slice(0, 2);
+    }
+
+    // 2. Query at most 2 tiny JSON instant-answer APIs (few KB total, no heavy web crawling)
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3200);
+    const timer = setTimeout(() => controller.abort(), 2500);
     const hasBengali = /[\u0980-\u09FF]/.test(rawQuery);
-    const extraCandidateUrls: Array<{ url: string; title: string }> = [];
+    const primaryWikiHost = hasBengali ? 'bn.wikipedia.org' : 'en.wikipedia.org';
+    let fallbackPageUrl: { url: string; title: string } | null = null;
 
     try {
       const ddgPromise = fetch(
@@ -4588,120 +4593,16 @@ async function startServer() {
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null);
 
-      const enWikiPromise = fetch(
-        `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+      const primaryWikiPromise = fetch(
+        `https://${primaryWikiHost}/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
           cleanFull
-        )}&gsrlimit=1&prop=extracts|info&inprop=url&exintro=1&explaintext=1&exchars=320&format=json&origin=*`,
+        )}&gsrlimit=1&prop=extracts|info&inprop=url&exintro=1&explaintext=1&exchars=240&format=json&origin=*`,
         { signal: controller.signal }
       )
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null);
 
-      const simpleWikiPromise = !hasBengali
-        ? fetch(
-            `https://simple.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
-              cleanFull
-            )}&gsrlimit=1&prop=extracts|info&inprop=url&exintro=1&explaintext=1&exchars=280&format=json&origin=*`,
-            { signal: controller.signal }
-          )
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : Promise.resolve(null);
-
-      const bnWikiPromise = hasBengali
-        ? fetch(
-            `https://bn.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
-              cleanFull
-            )}&gsrlimit=1&prop=extracts|info&inprop=url&exintro=1&explaintext=1&exchars=320&format=json&origin=*`,
-            { signal: controller.signal }
-          )
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : Promise.resolve(null);
-
-      const hnPromise = !hasBengali
-        ? fetch(
-            `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(
-              cleanFull
-            )}&tags=story&hitsPerPage=3`,
-            { signal: controller.signal }
-          )
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : Promise.resolve(null);
-
-      const [ddg, enWiki, simpleWiki, bnWiki, hn] = await Promise.all([
-        ddgPromise,
-        enWikiPromise,
-        simpleWikiPromise,
-        bnWikiPromise,
-        hnPromise,
-      ]);
-
-      if (ddg && typeof ddg === 'object') {
-        const d = ddg as {
-          Heading?: string;
-          AbstractText?: string;
-          AbstractURL?: string;
-          AbstractSource?: string;
-          Results?: Array<{ FirstURL?: string; Text?: string }>;
-          RelatedTopics?: Array<{ FirstURL?: string; Text?: string }>;
-        };
-        if (d.AbstractURL && d.AbstractText) {
-          try {
-            const u = new URL(d.AbstractURL);
-            addEvidence({
-              title: d.Heading || d.AbstractSource || u.hostname.replace(/^www\./, ''),
-              url: d.AbstractURL,
-              domain: u.hostname.replace(/^www\./, ''),
-              snippet: d.AbstractText,
-            });
-          } catch {
-            // Skip invalid URL
-          }
-        }
-        for (const r of d.Results || []) {
-          if (r.FirstURL && /^https?:\/\//i.test(r.FirstURL)) {
-            extraCandidateUrls.push({
-              url: r.FirstURL,
-              title: (r.Text || '').split(' - ')[0] || r.FirstURL,
-            });
-          }
-        }
-        for (const t of (d.RelatedTopics || []).slice(0, 2)) {
-          if (t.FirstURL && t.Text && /^https?:\/\//i.test(t.FirstURL)) {
-            try {
-              const u = new URL(t.FirstURL);
-              if (!u.hostname.includes('duckduckgo.com')) {
-                addEvidence({
-                  title: t.Text.split(' - ')[0] || u.hostname.replace(/^www\./, ''),
-                  url: t.FirstURL,
-                  domain: u.hostname.replace(/^www\./, ''),
-                  snippet: t.Text,
-                });
-              }
-            } catch {
-              // Skip invalid URL
-            }
-          }
-        }
-      }
-
-      if (hn && typeof hn === 'object') {
-        const hits = (hn as { hits?: Array<{ title?: string; url?: string; points?: number }> }).hits || [];
-        for (const h of hits) {
-          if (!h.url || !/^https?:\/\//i.test(h.url) || (h.points || 0) < 3) continue;
-          const titleLower = String(h.title || '').toLowerCase();
-          const hasOverlap =
-            topicTokens.length === 0 || topicTokens.some((tok) => titleLower.includes(tok));
-          if (hasOverlap) {
-            extraCandidateUrls.push({
-              url: h.url,
-              title: String(h.title || '').trim(),
-            });
-          }
-        }
-      }
+      const [ddg, primaryWiki] = await Promise.all([ddgPromise, primaryWikiPromise]);
 
       const ingestWikiPages = (wikiResp: unknown, fallbackHost: string) => {
         const pagesObj = (
@@ -4729,16 +4630,74 @@ async function startServer() {
         }
       };
 
-      if (hasBengali) ingestWikiPages(bnWiki, 'bn.wikipedia.org');
-      ingestWikiPages(enWiki, 'en.wikipedia.org');
+      ingestWikiPages(primaryWiki, primaryWikiHost);
 
-      // 3. Data-saving peek (<= 24 KB) on up to 2 external non-Wiki websites for multi-site diversity
-      if (evidence.length < 3 && extraCandidateUrls.length > 0) {
-        const fetchPromises = extraCandidateUrls.slice(0, 3).map(async (cand) => {
+      if (ddg && typeof ddg === 'object') {
+        const d = ddg as {
+          Heading?: string;
+          AbstractText?: string;
+          AbstractURL?: string;
+          AbstractSource?: string;
+          Results?: Array<{ FirstURL?: string; Text?: string }>;
+          RelatedTopics?: Array<{ FirstURL?: string; Text?: string }>;
+        };
+        if (d.AbstractURL && d.AbstractText) {
           try {
-            const validated = await assertPublicHttpTarget(cand.url);
+            const u = new URL(d.AbstractURL);
+            addEvidence({
+              title: d.Heading || d.AbstractSource || u.hostname.replace(/^www\./, ''),
+              url: d.AbstractURL,
+              domain: u.hostname.replace(/^www\./, ''),
+              snippet: d.AbstractText,
+            });
+          } catch {
+            // Skip invalid URL
+          }
+        }
+        const firstDdgResult = (d.Results || []).find(
+          (r) => r.FirstURL && /^https?:\/\//i.test(r.FirstURL)
+        );
+        if (firstDdgResult?.FirstURL) {
+          fallbackPageUrl = {
+            url: firstDdgResult.FirstURL,
+            title: (firstDdgResult.Text || '').split(' - ')[0] || firstDdgResult.FirstURL,
+          };
+        }
+        for (const t of (d.RelatedTopics || []).slice(0, 1)) {
+          if (t.FirstURL && t.Text && /^https?:\/\//i.test(t.FirstURL)) {
+            try {
+              const u = new URL(t.FirstURL);
+              if (!u.hostname.includes('duckduckgo.com')) {
+                addEvidence({
+                  title: t.Text.split(' - ')[0] || u.hostname.replace(/^www\./, ''),
+                  url: t.FirstURL,
+                  domain: u.hostname.replace(/^www\./, ''),
+                  snippet: t.Text,
+                });
+              }
+            } catch {
+              // Skip invalid URL
+            }
+          }
+        }
+      }
+
+      // 3. Only if JSON APIs found nothing: do a single ultra-lightweight fallback (<= 8 KB)
+      if (evidence.length === 0) {
+        if (hasBengali) {
+          const enWikiFallback = await fetch(
+            `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+              cleanFull
+            )}&gsrlimit=1&prop=extracts|info&inprop=url&exintro=1&explaintext=1&exchars=220&format=json&origin=*`,
+            { signal: controller.signal }
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+          ingestWikiPages(enWikiFallback, 'en.wikipedia.org');
+        } else if (fallbackPageUrl) {
+          try {
+            const validated = await assertPublicHttpTarget(fallbackPageUrl.url);
             const domain = validated.hostname.replace(/^www\./, '');
-            if (seenHosts.has(domain)) return null;
             const pageResp = await fetch(validated.toString(), {
               method: 'GET',
               redirect: 'follow',
@@ -4749,38 +4708,28 @@ async function startServer() {
               },
             });
             const ct = (pageResp.headers.get('content-type') || '').toLowerCase();
-            if (!pageResp.ok || (!ct.includes('text/html') && !ct.includes('text/plain'))) {
-              return null;
+            if (pageResp.ok && (ct.includes('text/html') || ct.includes('text/plain'))) {
+              const partialHtml = await readResponseUpToBytes(pageResp, 8 * 1024);
+              const snippet = stripCompactHtmlToText(partialHtml, 240);
+              if (snippet.length >= 45) {
+                addEvidence({
+                  title: fallbackPageUrl.title || domain,
+                  url: validated.toString(),
+                  domain,
+                  snippet,
+                });
+              }
             }
-            const partialHtml = await readResponseUpToBytes(pageResp, 24 * 1024);
-            const snippet = stripCompactHtmlToText(partialHtml, 320);
-            if (snippet.length < 45) return null;
-            return {
-              title: cand.title || domain,
-              url: validated.toString(),
-              domain,
-              snippet,
-            } satisfies WebEvidenceItem;
           } catch {
-            return null;
-          }
-        });
-        const settled = await Promise.all(fetchPromises);
-        for (const item of settled) {
-          if (item && evidence.length < 3) {
-            addEvidence(item);
+            // Skip unreachable fallback URL
           }
         }
-      }
-
-      if (evidence.length < 2 && simpleWiki) {
-        ingestWikiPages(simpleWiki, 'simple.wikipedia.org');
       }
     } finally {
       clearTimeout(timer);
     }
 
-    return evidence.slice(0, 3);
+    return evidence.slice(0, 2);
   }
 
   app.post('/api/ai-search', async (req: Request, res: Response) => {
@@ -4802,7 +4751,7 @@ async function startServer() {
       return;
     }
 
-    const cacheKey = `v2:${rawQuery.toLowerCase().replace(/\s+/g, ' ')}`;
+    const cacheKey = `v3:${rawQuery.toLowerCase().replace(/\s+/g, ' ')}`;
     const cached = aiSearchCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       res.json({
@@ -4842,7 +4791,7 @@ async function startServer() {
             'First check if the user Question is a URL, domain, email, or standalone company/brand/navigational name with no question.',
             'If it is NOT an actual question, set isAnswerableQuestion=false and lines=[].',
             'Otherwise set isAnswerableQuestion=true, read the Website Snippets carefully, and synthesize an accurate answer in the EXACT language/script of the user Question (Bengali if Bengali, Banglish if Banglish, English if English).',
-            'CRITICAL DATA-SAVING FORMAT: Return EXACTLY 3 very short, plain sentences in `lines` (3 strings, about 8-16 words each, <= 50 words total across all 3 lines). No bullet symbols, no numbering, no markdown.',
+            'CRITICAL DATA-SAVING FORMAT: Return 2 short, plain sentences in `lines` by default (8-14 words per line). Use a 3rd line ONLY when strictly needed for clarity (maximum 3 lines total, <= 38 words total). Never return 4 or more lines. No bullet symbols, no numbering, no markdown.',
           ].join(' '),
           responseMimeType: 'application/json',
           responseSchema: {
@@ -4857,7 +4806,7 @@ async function startServer() {
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
                 description:
-                  'Exactly 3 short, direct lines (8-16 words per line) answering the question using the searched website snippets.',
+                  '2 short direct lines by default (maximum 3 lines if strictly necessary), 8-14 words per line.',
               },
             },
             required: ['isAnswerableQuestion', 'lines'],
