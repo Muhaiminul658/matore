@@ -118,6 +118,37 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidHostedSiteBundle(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'normalizedDomain',
+          'entryPath',
+          'entryHtml',
+          'filesCount',
+          'visibility',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'normalizedDomain',
+          'entryPath',
+          'entryHtml',
+          'filesCount',
+          'visibility',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string && isValidId(data.ownerId) &&
+        data.normalizedDomain is string && data.normalizedDomain.size() >= 3 && data.normalizedDomain.size() <= 253 && data.normalizedDomain.matches('^[a-z0-9.-]+$') &&
+        data.entryPath is string && data.entryPath.size() >= 1 && data.entryPath.size() <= 120 &&
+        data.entryHtml is string && data.entryHtml.size() >= 1 && data.entryHtml.size() <= 750000 &&
+        data.filesCount is int && data.filesCount >= 1 && data.filesCount <= 100 &&
+        data.visibility is string && data.visibility in ['public', 'private'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // 4. Connection Health Check Document
     match /test/connection {
       allow get: if true;
@@ -199,7 +230,47 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(userId);
     }
 
-    // 7. Admin Registry
+    // 7. Persistent Hosted Domain HTML Bundles (/hostedSites/{domainId})
+    match /hostedSites/{domainId} {
+      allow get: if isValidId(domainId) && (
+        existing().visibility == 'public' ||
+        (isSignedIn() && existing().ownerId == request.auth.uid) ||
+        isAdmin()
+      );
+
+      allow list: if existing().visibility == 'public' ||
+        (isSignedIn() && existing().ownerId == request.auth.uid) ||
+        isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(domainId) &&
+        isValidHostedSiteBundle(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(domainId) &&
+        isValidHostedSiteBundle(incoming()) &&
+        (existing().ownerId == request.auth.uid || isAdmin()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().normalizedDomain == existing().normalizedDomain &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'entryPath',
+          'entryHtml',
+          'filesCount',
+          'visibility',
+          'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(domainId) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // 8. Admin Registry
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && isOwner(adminId);
       allow list, create, update, delete: if false;

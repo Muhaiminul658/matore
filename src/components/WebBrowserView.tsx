@@ -318,7 +318,7 @@ export const WebBrowserView: React.FC<WebBrowserViewProps> = ({
             key={`hosted-${reloadNonce}-${currentUrl}`}
             title={currentUrl}
             src={iframeSrc}
-            sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
+            sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals"
             onLoad={handleIframeLoad}
             className="absolute inset-0 w-full h-full border-0 bg-white"
           />

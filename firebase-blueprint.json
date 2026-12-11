@@ -138,6 +138,68 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "HostedSiteBundle": {
+      "title": "HostedSiteBundle",
+      "description": "Persistent compiled HTML snapshot for a webmaster-hosted .con or custom domain so uploaded sites survive server restarts across deployments.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the verified webmaster owning this domain.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "normalizedDomain": {
+          "type": "string",
+          "description": "Lowercase domain name without protocol or path.",
+          "minLength": 3,
+          "maxLength": 253,
+          "pattern": "^[a-z0-9.-]+$"
+        },
+        "entryPath": {
+          "type": "string",
+          "description": "Primary HTML file path (e.g. index.html or custom.html).",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "entryHtml": {
+          "type": "string",
+          "description": "Inlined HTML snapshot rendered when visiting the hosted domain.",
+          "minLength": 1,
+          "maxLength": 750000
+        },
+        "filesCount": {
+          "type": "integer",
+          "description": "Number of files bundled in the hosted domain."
+        },
+        "visibility": {
+          "type": "string",
+          "description": "Whether the hosted HTML bundle is publicly accessible.",
+          "enum": ["public", "private"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the bundle was first published."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest hosted bundle sync."
+        }
+      },
+      "required": [
+        "ownerId",
+        "normalizedDomain",
+        "entryPath",
+        "entryHtml",
+        "filesCount",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -148,6 +210,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private webmaster profile documents containing PII, strictly restricted to owner or admin."
+    },
+    "/hostedSites/{domainId}": {
+      "schema": { "$ref": "#/entities/HostedSiteBundle" },
+      "description": "Persistent hosted HTML snapshots for .con and custom domains."
     }
   }
 }

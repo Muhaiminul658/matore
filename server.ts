@@ -13,16 +13,37 @@ dotenv.config();
 const PORT = 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// Ephemeral fallback secret if SESSION_SECRET is unset (never hardcoded)
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
-
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_DIR = process.env.MATORE_DATA_DIR?.trim()
+  ? path.resolve(process.env.MATORE_DATA_DIR.trim())
+  : path.resolve(process.cwd(), '.data');
 const STORE_PATH = path.resolve(DATA_DIR, 'matore_store.json');
 const SITE_FILES_ROOT = path.resolve(DATA_DIR, 'site_files');
+const SESSION_KEY_PATH = path.resolve(DATA_DIR, 'session_secret.key');
 const MAX_USER_STORAGE_BYTES = 6 * 1024 * 1024; // 6 MB per user
+
+function resolveSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
+    return process.env.SESSION_SECRET;
+  }
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (fs.existsSync(SESSION_KEY_PATH)) {
+      const existing = fs.readFileSync(SESSION_KEY_PATH, 'utf8').trim();
+      if (existing.length >= 32) {
+        return existing;
+      }
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SESSION_KEY_PATH, generated, { encoding: 'utf8', mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 
 interface MatoreAccountRecord {
   id: string;
@@ -101,6 +122,28 @@ interface OtpEntry {
 
 const otpStore = new Map<string, OtpEntry>();
 
+function buildTeamSystemAccount(): MatoreAccountRecord {
+  const teamSalt = crypto.randomBytes(16).toString('hex');
+  const teamHash = crypto
+    .scryptSync(crypto.randomBytes(32).toString('hex'), teamSalt, 64)
+    .toString('hex');
+  return {
+    id: 'matore_team_system',
+    firstName: 'Matore',
+    lastName: 'Team',
+    fullName: 'Matore Team',
+    mtailEmail: 'team@mtail.con',
+    mtailDomain: 'mtail.con',
+    recoveryType: 'email',
+    recoveryContact: 'support@matore.con',
+    dob: '2026-01-01',
+    gender: 'other',
+    passwordHash: teamHash,
+    passwordSalt: teamSalt,
+    createdAt: Date.now(),
+  };
+}
+
 function ensureStoreLoaded(): MatoreStore {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -109,29 +152,8 @@ function ensureStoreLoaded(): MatoreStore {
     fs.mkdirSync(SITE_FILES_ROOT, { recursive: true });
   }
   if (!fs.existsSync(STORE_PATH)) {
-    const teamSalt = crypto.randomBytes(16).toString('hex');
-    const teamHash = crypto
-      .scryptSync(crypto.randomBytes(32).toString('hex'), teamSalt, 64)
-      .toString('hex');
-
     const initial: MatoreStore = {
-      accounts: [
-        {
-          id: 'matore_team_system',
-          firstName: 'Matore',
-          lastName: 'Team',
-          fullName: 'Matore Team',
-          mtailEmail: 'team@mtail.con',
-          mtailDomain: 'mtail.con',
-          recoveryType: 'email',
-          recoveryContact: 'support@matore.con',
-          dob: '2026-01-01',
-          gender: 'other',
-          passwordHash: teamHash,
-          passwordSalt: teamSalt,
-          createdAt: Date.now(),
-        },
-      ],
+      accounts: [buildTeamSystemAccount()],
       messages: [],
       customSites: [],
       siteFiles: [],
@@ -144,8 +166,21 @@ function ensureStoreLoaded(): MatoreStore {
   try {
     const raw = fs.readFileSync(STORE_PATH, 'utf8');
     const parsed = JSON.parse(raw) as Partial<MatoreStore>;
+    const loadedAccounts = Array.isArray(parsed.accounts) ? parsed.accounts : [];
+    const seenEmails = new Set<string>();
+    const dedupedAccounts: MatoreAccountRecord[] = [];
+    for (const acc of loadedAccounts) {
+      if (!acc || typeof acc.mtailEmail !== 'string') continue;
+      const normEmail = acc.mtailEmail.trim().toLowerCase();
+      if (!normEmail || seenEmails.has(normEmail)) continue;
+      seenEmails.add(normEmail);
+      dedupedAccounts.push({ ...acc, mtailEmail: normEmail });
+    }
+    if (!seenEmails.has('team@mtail.con')) {
+      dedupedAccounts.unshift(buildTeamSystemAccount());
+    }
     return {
-      accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
+      accounts: dedupedAccounts,
       messages: Array.isArray(parsed.messages) ? parsed.messages : [],
       customSites: Array.isArray(parsed.customSites) ? parsed.customSites : [],
       siteFiles: Array.isArray(parsed.siteFiles) ? parsed.siteFiles : [],
@@ -156,7 +191,7 @@ function ensureStoreLoaded(): MatoreStore {
     };
   } catch {
     return {
-      accounts: [],
+      accounts: [buildTeamSystemAccount()],
       messages: [],
       customSites: [],
       siteFiles: [],
@@ -166,6 +201,12 @@ function ensureStoreLoaded(): MatoreStore {
 }
 
 let store: MatoreStore = ensureStoreLoaded();
+
+function findAccountByMtailEmail(rawEmail: string): MatoreAccountRecord | undefined {
+  const norm = rawEmail.trim().toLowerCase();
+  if (!norm) return undefined;
+  return store.accounts.find((a) => a.mtailEmail.trim().toLowerCase() === norm);
+}
 
 // Backfill domainClaims for any pre-existing customSites missing claims
 let backfilledClaims = false;
@@ -305,11 +346,16 @@ function verifySignedToken<T extends Record<string, unknown>>(token: string): T 
 }
 
 function normalizeHandle(raw: string): string {
-  return raw.trim().toLowerCase();
+  const cleaned = raw.trim().toLowerCase();
+  const atIdx = cleaned.indexOf('@');
+  return atIdx >= 0 ? cleaned.slice(0, atIdx) : cleaned;
 }
 
 function isValidHandle(handle: string): boolean {
-  return /^[a-z0-9][a-z0-9._-]{2,29}$/.test(handle) && !handle.includes('..');
+  return (
+    /^[a-z0-9][a-z0-9._-]{1,28}[a-z0-9]$/.test(handle) &&
+    !handle.includes('..')
+  );
 }
 
 function normalizeContact(
@@ -793,6 +839,187 @@ function renderDefaultConSiteHtml(domain: string, info: ConSiteInfo): string {
 </html>`;
 }
 
+function domainToFirestoreId(normalizedDomain: string): string {
+  const cleaned = normalizedDomain
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 110);
+  return `site_${cleaned}`;
+}
+
+interface FirestoreHostedBundle {
+  resolvedDomain: string;
+  entryPath: string;
+  entryHtml: string;
+  filesCount: number;
+  updatedAtMs: number;
+}
+
+const firestoreHostedCache = new Map<
+  string,
+  { expiresAt: number; data: FirestoreHostedBundle | null }
+>();
+
+function invalidateFirestoreHostedCache(domain: string): void {
+  const clean = domain.trim().toLowerCase();
+  if (!clean) return;
+  const bare = clean.replace(/^www\./, '');
+  firestoreHostedCache.delete(clean);
+  firestoreHostedCache.delete(bare);
+  firestoreHostedCache.delete(`www.${bare}`);
+}
+
+let cachedFirebasePublicCfg: {
+  projectId: string;
+  firestoreDatabaseId: string;
+  apiKey: string;
+} | null = null;
+
+function getFirebasePublicCfg(): {
+  projectId: string;
+  firestoreDatabaseId: string;
+  apiKey: string;
+} | null {
+  if (cachedFirebasePublicCfg) return cachedFirebasePublicCfg;
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (!fs.existsSync(cfgPath)) return null;
+    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+      apiKey?: string;
+    };
+    if (!raw.projectId || !raw.firestoreDatabaseId || !raw.apiKey) return null;
+    cachedFirebasePublicCfg = {
+      projectId: raw.projectId,
+      firestoreDatabaseId: raw.firestoreDatabaseId,
+      apiKey: raw.apiKey,
+    };
+    return cachedFirebasePublicCfg;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPublicFirestoreHostedBundle(
+  domain: string
+): Promise<FirestoreHostedBundle | null> {
+  const clean = isSafeDomainName(domain);
+  if (!clean) return null;
+
+  const cfg = getFirebasePublicCfg();
+  if (!cfg) return null;
+
+  const candidates = clean.startsWith('www.')
+    ? [clean, clean.slice(4)]
+    : [clean, `www.${clean}`];
+
+  for (const cand of candidates) {
+    const cached = firestoreHostedCache.get(cand);
+    if (cached && cached.expiresAt > Date.now()) {
+      if (cached.data) return cached.data;
+      continue;
+    }
+
+    const docId = domainToFirestoreId(cand);
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      cfg.projectId
+    )}/databases/${encodeURIComponent(
+      cfg.firestoreDatabaseId
+    )}/documents/hostedSites/${encodeURIComponent(docId)}?key=${encodeURIComponent(
+      cfg.apiKey
+    )}`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    try {
+      const resp = await fetch(url, { signal: controller.signal });
+      if (!resp.ok) {
+        firestoreHostedCache.set(cand, {
+          expiresAt: Date.now() + 20 * 1000,
+          data: null,
+        });
+        continue;
+      }
+      const docJson = (await resp.json()) as {
+        fields?: {
+          normalizedDomain?: { stringValue?: string };
+          entryPath?: { stringValue?: string };
+          entryHtml?: { stringValue?: string };
+          filesCount?: { integerValue?: string | number };
+          visibility?: { stringValue?: string };
+          updatedAt?: { timestampValue?: string };
+        };
+      };
+
+      const fields = docJson.fields;
+      const entryHtml = fields?.entryHtml?.stringValue || '';
+      const vis = fields?.visibility?.stringValue || 'public';
+      if (!entryHtml || vis !== 'public') {
+        firestoreHostedCache.set(cand, {
+          expiresAt: Date.now() + 20 * 1000,
+          data: null,
+        });
+        continue;
+      }
+
+      const parsedTime = fields?.updatedAt?.timestampValue
+        ? Date.parse(fields.updatedAt.timestampValue)
+        : NaN;
+      const bundle: FirestoreHostedBundle = {
+        resolvedDomain: fields?.normalizedDomain?.stringValue || cand,
+        entryPath: fields?.entryPath?.stringValue || 'index.html',
+        entryHtml,
+        filesCount: Number(fields?.filesCount?.integerValue || 1) || 1,
+        updatedAtMs: Number.isFinite(parsedTime) ? parsedTime : Date.now(),
+      };
+      firestoreHostedCache.set(cand, {
+        expiresAt: Date.now() + 60 * 1000,
+        data: bundle,
+      });
+      return bundle;
+    } catch {
+      // Non-fatal network fallback
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return null;
+}
+
+const HOSTED_STORAGE_SHIM =
+  '<script>(function(){var m=function(){var s=Object.create(null);return{getItem:function(k){return Object.prototype.hasOwnProperty.call(s,k)?s[k]:null;},setItem:function(k,v){s[String(k)]=String(v);},removeItem:function(k){delete s[String(k)];},clear:function(){s=Object.create(null);},key:function(i){return Object.keys(s)[i]||null;},get length(){return Object.keys(s).length;}};};try{void window.localStorage;}catch(_e){try{Object.defineProperty(window,"localStorage",{value:m(),configurable:true});}catch(_e2){}}try{void window.sessionStorage;}catch(_e){try{Object.defineProperty(window,"sessionStorage",{value:m(),configurable:true});}catch(_e2){}}})();</script>';
+
+function prepareHostedHtmlForServing(rawHtml: string, domain: string): string {
+  const basePath = `/hosted/${encodeURIComponent(domain)}/`;
+
+  // Rewrite root-relative links/assets (/style.css, /app.js, /img.png, /about.html)
+  // so they resolve inside /hosted/<domain>/ instead of hitting the parent SPA fallback.
+  let html = rawHtml.replace(
+    /(<(?:link|script|img|source|video|audio|a|form|iframe|embed|object)\b[^>]*?\b(?:href|src|action|poster|data)\s*=\s*)(["'])\/(?!\/|hosted\/)([^"']*)\2/gi,
+    `$1$2${basePath}$3$2`
+  );
+  html = html.replace(
+    /url\(\s*(["']?)\/(?!\/|hosted\/)([^)'"\s]+)\1\s*\)/gi,
+    `url($1${basePath}$2$1)`
+  );
+
+  const hasBaseTag = /<base\b/i.test(html);
+  const headInjection = `${hasBaseTag ? '' : `<base href="${basePath}" />`}${HOSTED_STORAGE_SHIM}`;
+
+  if (/<head\b[^>]*>/i.test(html)) {
+    html = html.replace(/<head\b[^>]*>/i, (match) => `${match}\n${headInjection}`);
+  } else if (/<html\b[^>]*>/i.test(html)) {
+    html = html.replace(/<html\b[^>]*>/i, (match) => `${match}\n<head>${headInjection}</head>`);
+  } else {
+    html = `${headInjection}\n${html}`;
+  }
+
+  return html;
+}
+
 function resolveDomainFilesWithFallback(
   domain: string,
   preferredOwnerId?: string
@@ -820,6 +1047,15 @@ function findEntryHtmlFile(files: SiteFileRecord[]): SiteFileRecord | undefined 
   );
 }
 
+function normalizeAssetRef(rawRef: string): string {
+  return rawRef
+    .trim()
+    .split('#')[0]
+    .split('?')[0]
+    .replace(/^\.\//, '')
+    .replace(/^\/+/, '');
+}
+
 function buildInlineHostedBundleHtml(domain: string, preferredOwnerId?: string): string | null {
   const { resolvedDomain, files } = resolveDomainFilesWithFallback(domain, preferredOwnerId);
   const indexRec = findEntryHtmlFile(files);
@@ -830,25 +1066,36 @@ function buildInlineHostedBundleHtml(domain: string, preferredOwnerId?: string):
 
   let html = fs.readFileSync(loc.filePath, 'utf8');
 
-  // Inline local CSS links & SVG/IMG assets for temporary device offline/edge bundle caching
+  // Inline local CSS links & SVG/IMG/JS assets for portable offline & Firestore snapshot caching
   html = html.replace(/<link\b[^>]*>/gi, (tag) => {
-    if (!/\brel=["']stylesheet["']/i.test(tag)) return tag;
     const hrefMatch = /\bhref=["']([^"']+)["']/i.exec(tag);
     if (!hrefMatch) return tag;
-    const cleanRef = hrefMatch[1].replace(/^\.\//, '').replace(/^\//, '').split('?')[0];
-    const match = files.find((f) => f.path === cleanRef);
+    const rawHref = hrefMatch[1];
+    if (/^(https?:|data:|blob:|\/\/)/i.test(rawHref)) return tag;
+    const cleanRef = normalizeAssetRef(rawHref).toLowerCase();
+    const match = files.find((f) => f.path.toLowerCase() === cleanRef);
     if (!match) return tag;
-    const cssLoc = resolveConfinedSiteFile(match.ownerId, resolvedDomain, match.path);
-    if (!cssLoc || !fs.existsSync(cssLoc.filePath)) return tag;
-    const cssText = escapeInlineClosingTag(fs.readFileSync(cssLoc.filePath, 'utf8'), 'style');
-    return `<style>\n${cssText}\n</style>`;
+    const assetLoc = resolveConfinedSiteFile(match.ownerId, resolvedDomain, match.path);
+    if (!assetLoc || !fs.existsSync(assetLoc.filePath)) return tag;
+
+    if (/\brel=["'][^"']*stylesheet[^"']*["']/i.test(tag)) {
+      const cssText = escapeInlineClosingTag(fs.readFileSync(assetLoc.filePath, 'utf8'), 'style');
+      return `<style>\n${cssText}\n</style>`;
+    }
+    if (/\brel=["'][^"']*icon[^"']*["']/i.test(tag) && match.sizeBytes <= 128 * 1024) {
+      const rawBuf = fs.readFileSync(assetLoc.filePath);
+      const mime = match.mimeType.split(';')[0];
+      return tag.replace(rawHref, `data:${mime};base64,${rawBuf.toString('base64')}`);
+    }
+    return tag;
   });
 
   html = html.replace(
     /<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>\s*<\/script>/gi,
     (tag, src: string) => {
-      const cleanRef = src.replace(/^\.\//, '').replace(/^\//, '').split('?')[0];
-      const match = files.find((f) => f.path === cleanRef);
+      if (/^(https?:|data:|blob:|\/\/)/i.test(src)) return tag;
+      const cleanRef = normalizeAssetRef(src).toLowerCase();
+      const match = files.find((f) => f.path.toLowerCase() === cleanRef);
       if (!match) return tag;
       const jsLoc = resolveConfinedSiteFile(match.ownerId, resolvedDomain, match.path);
       if (!jsLoc || !fs.existsSync(jsLoc.filePath)) return tag;
@@ -860,9 +1107,9 @@ function buildInlineHostedBundleHtml(domain: string, preferredOwnerId?: string):
   html = html.replace(
     /(<img\b[^>]*\bsrc=["'])([^"']+)(["'][^>]*>)/gi,
     (full, prefix: string, src: string, suffix: string) => {
-      if (/^(https?:|data:|blob:)/i.test(src)) return full;
-      const cleanRef = src.replace(/^\.\//, '').replace(/^\//, '').split('?')[0];
-      const match = files.find((f) => f.path === cleanRef);
+      if (/^(https?:|data:|blob:|\/\/)/i.test(src)) return full;
+      const cleanRef = normalizeAssetRef(src).toLowerCase();
+      const match = files.find((f) => f.path.toLowerCase() === cleanRef);
       if (!match || match.sizeBytes > 512 * 1024) return full;
       const imgLoc = resolveConfinedSiteFile(match.ownerId, resolvedDomain, match.path);
       if (!imgLoc || !fs.existsSync(imgLoc.filePath)) return full;
@@ -1266,13 +1513,13 @@ async function startServer() {
       res.json({
         available: false,
         reason:
-          'Use 3–30 characters: lowercase letters, numbers, dots (.), hyphens (-), or underscores (_).',
+          'Use 3–30 characters: start and end with a letter or number; dots (.), hyphens (-), or underscores (_) allowed inside.',
       });
       return;
     }
 
     const candidateEmail = `${handle}@${domain}`;
-    const taken = store.accounts.some((acc) => acc.mtailEmail === candidateEmail);
+    const taken = Boolean(findAccountByMtailEmail(candidateEmail));
 
     if (!taken) {
       res.json({ available: true, email: candidateEmail });
@@ -1283,10 +1530,7 @@ async function startServer() {
     for (const suffix of ['24', '01', '.mail', '_hq', '99']) {
       const altHandle = `${handle.slice(0, 22)}${suffix}`;
       const altEmail = `${altHandle}@${domain}`;
-      if (
-        isValidHandle(altHandle) &&
-        !store.accounts.some((acc) => acc.mtailEmail === altEmail)
-      ) {
+      if (isValidHandle(altHandle) && !findAccountByMtailEmail(altEmail)) {
         suggestions.push(altHandle);
       }
       if (suggestions.length >= 3) break;
@@ -1294,7 +1538,7 @@ async function startServer() {
 
     res.json({
       available: false,
-      reason: `That ${domain} address is already taken. Try another.`,
+      reason: `${candidateEmail} is already taken. Try another username or sign in.`,
       suggestions,
     });
   });
@@ -1352,8 +1596,10 @@ async function startServer() {
     }
 
     const mtailEmail = `${handle}@${domain}`;
-    if (store.accounts.some((acc) => acc.mtailEmail === mtailEmail)) {
-      res.status(409).json({ error: `${mtailEmail} is already registered.` });
+    if (findAccountByMtailEmail(mtailEmail)) {
+      res.status(409).json({
+        error: `${mtailEmail} is already registered. Please choose a different username or sign in.`,
+      });
       return;
     }
 
@@ -1581,7 +1827,7 @@ async function startServer() {
       }
 
       const mtailEmail = `${handle}@${domain}`;
-      if (store.accounts.some((a) => a.mtailEmail === mtailEmail)) {
+      if (findAccountByMtailEmail(mtailEmail)) {
         res.status(409).json({ error: `${mtailEmail} is already taken.` });
         return;
       }
@@ -1674,22 +1920,114 @@ async function startServer() {
     res.json({ messages: filtered, unreadInbox });
   });
 
-  app.post('/api/mail/send', requireMatoreAuth, (req: AuthedRequest, res: Response) => {
+  app.post('/api/mail/send', requireMatoreAuth, async (req: AuthedRequest, res: Response) => {
     const sender = req.matoreAccount!;
-    const toEmail = String(req.body?.toEmail || '').trim().toLowerCase();
+    const rawTo = String(req.body?.toEmail || '').trim().toLowerCase();
+    const toEmail = rawTo.replace(/^<|>$/g, '').trim();
     const subject = String(req.body?.subject || '').trim().slice(0, 200) || '(no subject)';
     const body = String(req.body?.body || '').trim().slice(0, 10000);
     const replyToId = req.body?.replyToId ? String(req.body.replyToId) : undefined;
     const draftId = req.body?.draftId ? String(req.body.draftId) : undefined;
 
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
-      res.status(400).json({ error: 'Enter a valid recipient email address (e.g. user@mtail.com).' });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail) || toEmail.length > 254) {
+      res.status(400).json({
+        error: 'Enter a valid recipient email address (e.g. team@mtail.con or user@mtail.com).',
+      });
       return;
     }
 
     if (!body) {
       res.status(400).json({ error: 'Message body cannot be empty.' });
       return;
+    }
+
+    const recipientAccount = findAccountByMtailEmail(toEmail);
+    const isMtailDomain = toEmail.endsWith('@mtail.com') || toEmail.endsWith('@mtail.con');
+
+    if (isMtailDomain && !recipientAccount) {
+      res.status(404).json({
+        error: `No Mtail inbox found for "${toEmail}". Check the address or choose an active contact from the list.`,
+      });
+      return;
+    }
+
+    let deliveredExternally = false;
+    let externalProvider: 'smtp' | 'resend' | null = null;
+
+    if (!isMtailDomain) {
+      const smtpUser = process.env.SMTP_USER?.trim();
+      const smtpPass = process.env.SMTP_PASS?.trim();
+      const resendKey = process.env.RESEND_API_KEY?.trim();
+      const resendFrom = process.env.RESEND_FROM_EMAIL?.trim();
+      let externalAttempted = false;
+      let lastExternalErr = '';
+
+      if (smtpUser && smtpPass) {
+        externalAttempted = true;
+        try {
+          const smtpHost = process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';
+          const smtpPort = Number(process.env.SMTP_PORT || 465);
+          const transporter = nodemailer.createTransport({
+            host: smtpHost,
+            port: smtpPort,
+            secure: smtpPort === 465,
+            auth: { user: smtpUser, pass: smtpPass },
+            connectionTimeout: 10000,
+            greetingTimeout: 10000,
+            socketTimeout: 15000,
+          });
+          await transporter.sendMail({
+            from: `${sender.fullName} via Mtail <${smtpUser}>`,
+            replyTo: sender.mtailEmail,
+            to: toEmail,
+            subject,
+            text: `${body}\n\n---\nSent via Mtail (${sender.mtailEmail})`,
+          });
+          deliveredExternally = true;
+          externalProvider = 'smtp';
+        } catch (err) {
+          lastExternalErr = err instanceof Error ? err.message : 'SMTP delivery failed.';
+          console.error('Mtail external SMTP error:', err);
+        }
+      }
+
+      if (!deliveredExternally && resendKey && resendFrom) {
+        externalAttempted = true;
+        try {
+          const resp = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from: resendFrom,
+              reply_to: sender.mtailEmail,
+              to: [toEmail],
+              subject,
+              text: `${body}\n\n---\nSent via Mtail (${sender.mtailEmail})`,
+            }),
+          });
+          if (resp.ok) {
+            deliveredExternally = true;
+            externalProvider = 'resend';
+          } else {
+            lastExternalErr = `Resend returned status ${resp.status}`;
+          }
+        } catch (err) {
+          lastExternalErr = err instanceof Error ? err.message : 'Resend delivery failed.';
+          console.error('Mtail external Resend error:', err);
+        }
+      }
+
+      if (!deliveredExternally) {
+        res.status(externalAttempted ? 502 : 400).json({
+          error: externalAttempted
+            ? `Could not send external email to ${toEmail}: ${lastExternalErr}`
+            : `External email delivery to "${toEmail}" requires SMTP_USER/SMTP_PASS or RESEND_API_KEY on the server. Direct Mtail delivery works immediately for registered @mtail.com and @mtail.con addresses.`,
+        });
+        return;
+      }
     }
 
     const now = Date.now();
@@ -1718,9 +2056,7 @@ async function startServer() {
     store.messages.unshift(sentMsg);
 
     // Deliver to recipient's Inbox if registered in Mtail
-    const recipientAccount = store.accounts.find((a) => a.mtailEmail === toEmail);
     let deliveredInternally = false;
-
     if (recipientAccount) {
       deliveredInternally = true;
       store.messages.unshift({
@@ -1743,9 +2079,10 @@ async function startServer() {
     res.status(201).json({
       message: sentMsg,
       deliveredInternally,
+      deliveredExternally,
       note: deliveredInternally
         ? `Delivered to ${toEmail}`
-        : `Saved in Sent box. Direct inbox delivery supports registered @mtail.com and @mtail.con addresses.`,
+        : `Sent to ${toEmail}${externalProvider ? ` (${externalProvider.toUpperCase()})` : ''}`,
     });
   });
 
@@ -2395,6 +2732,7 @@ async function startServer() {
     }
 
     saveStore();
+    invalidateFirestoreHostedCache(domain);
     const nextUsed = getUserUsedBytes(ownerId);
     res.status(existing ? 200 : 201).json({
       file: existing || store.siteFiles[store.siteFiles.length - 1],
@@ -2507,6 +2845,7 @@ async function startServer() {
     }
 
     saveStore();
+    invalidateFirestoreHostedCache(domain);
     const nextUsed = getUserUsedBytes(ownerId);
     res.status(201).json({
       files: store.siteFiles
@@ -2568,6 +2907,7 @@ async function startServer() {
       delete store.domainClaims[domain];
     }
     saveStore();
+    invalidateFirestoreHostedCache(domain);
     const nextUsed = getUserUsedBytes(ownerId);
     res.json({
       ok: true,
@@ -2601,6 +2941,7 @@ async function startServer() {
     }
 
     saveStore();
+    invalidateFirestoreHostedCache(domain);
     const nextUsed = getUserUsedBytes(ownerId);
     res.json({
       ok: true,
@@ -2611,110 +2952,162 @@ async function startServer() {
   });
 
   // 11. Public Hosted Website Manifest, Device Edge Bundle, & Sandboxed Asset Server
-  app.get('/api/hosted-manifest/:domain', (req: Request, res: Response) => {
-    const domain = isSafeDomainName(String(req.params.domain || ''));
-    if (!domain) {
-      res.json({ hasHostedSite: false });
-      return;
-    }
+  app.get('/api/hosted-manifest/:domain', async (req: Request, res: Response) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const domain = isSafeDomainName(String(req.params.domain || ''));
+      if (!domain) {
+        res.json({ hasHostedSite: false });
+        return;
+      }
 
-    const { resolvedDomain, files: domainFiles } = resolveDomainFilesWithFallback(domain);
-    const entry = findEntryHtmlFile(domainFiles);
+      const { resolvedDomain, files: domainFiles } = resolveDomainFilesWithFallback(domain);
+      const entry = findEntryHtmlFile(domainFiles);
+      const entryLoc = entry
+        ? resolveConfinedSiteFile(entry.ownerId, resolvedDomain, entry.path)
+        : null;
 
-    const bareDomain = domain.replace(/^www\./, '');
-    const isCon =
-      domain.endsWith('.con') ||
-      Boolean(BUILTIN_CON_SITES[domain] || BUILTIN_CON_SITES[bareDomain]) ||
-      store.customSites.some(
-        (s) => s.normalizedDomain === domain || s.normalizedDomain === bareDomain
-      );
-
-    if (entry) {
-      const updatedAtMs = domainFiles.reduce(
-        (max, f) => (f.updatedAtMs > max ? f.updatedAtMs : max),
-        0
-      );
-      const isRootEntry =
-        entry.path.toLowerCase() === 'index.html' ||
-        entry.path.toLowerCase() === 'index.htm';
-      res.json({
-        hasHostedSite: true,
-        entryUrl: `/hosted/${resolvedDomain}/${isRootEntry ? '' : entry.path}`,
-        hasCustomFiles: true,
-        filesCount: domainFiles.length,
-        updatedAtMs,
-      });
-      return;
-    }
-
-    if (isCon) {
-      res.json({
-        hasHostedSite: true,
-        entryUrl: `/hosted/${domain}/`,
-        hasCustomFiles: false,
-        filesCount: 0,
-        updatedAtMs: Date.now(),
-      });
-      return;
-    }
-
-    res.json({ hasHostedSite: false });
-  });
-
-  app.get('/api/hosted-bundle/:domain', (req: Request, res: Response) => {
-    const domain = isSafeDomainName(String(req.params.domain || ''));
-    if (!domain) {
-      res.status(404).json({ error: 'Not found.' });
-      return;
-    }
-
-    const bareDomain = domain.replace(/^www\./, '');
-    const isCon =
-      domain.endsWith('.con') ||
-      Boolean(BUILTIN_CON_SITES[domain] || BUILTIN_CON_SITES[bareDomain]) ||
-      store.customSites.some(
-        (s) => s.normalizedDomain === domain || s.normalizedDomain === bareDomain
-      );
-
-    const entryHtml = buildInlineHostedBundleHtml(domain);
-    if (entryHtml) {
-      res.json({
-        domain,
-        entryHtml,
-        updatedAtMs: Date.now(),
-      });
-      return;
-    }
-
-    if (isCon) {
-      const siteInfo: ConSiteInfo =
-        BUILTIN_CON_SITES[domain] ||
-        BUILTIN_CON_SITES[bareDomain] ||
-        store.customSites.find(
+      const bareDomain = domain.replace(/^www\./, '');
+      const isCon =
+        domain.endsWith('.con') ||
+        Boolean(BUILTIN_CON_SITES[domain] || BUILTIN_CON_SITES[bareDomain]) ||
+        store.customSites.some(
           (s) => s.normalizedDomain === domain || s.normalizedDomain === bareDomain
-        ) || {
-          displayName: `${domain} — Hosted Website`,
-          description:
-            'Discover this .con domain hosted on the sandboxed Matore Network.',
-          keywords: ['matore', 'con', 'network'],
-          ownerLabel: 'Webmaster',
-        };
-      res.json({
-        domain,
-        entryHtml: renderDefaultConSiteHtml(domain, siteInfo),
-        updatedAtMs: Date.now(),
-      });
-      return;
-    }
+        );
 
-    res.status(404).json({ error: 'No hosted website found.' });
+      if (entry && entryLoc && fs.existsSync(entryLoc.filePath)) {
+        const updatedAtMs = domainFiles.reduce(
+          (max, f) => (f.updatedAtMs > max ? f.updatedAtMs : max),
+          0
+        );
+        res.json({
+          hasHostedSite: true,
+          entryUrl: `/hosted/${resolvedDomain}/`,
+          entryPath: entry.path,
+          hasCustomFiles: true,
+          filesCount: domainFiles.length,
+          updatedAtMs,
+        });
+        return;
+      }
+
+      const fbBundle = await fetchPublicFirestoreHostedBundle(domain);
+      if (fbBundle) {
+        res.json({
+          hasHostedSite: true,
+          entryUrl: `/hosted/${fbBundle.resolvedDomain}/`,
+          entryPath: fbBundle.entryPath,
+          hasCustomFiles: true,
+          filesCount: fbBundle.filesCount,
+          updatedAtMs: fbBundle.updatedAtMs,
+          source: 'firestore',
+        });
+        return;
+      }
+
+      if (isCon) {
+        res.json({
+          hasHostedSite: true,
+          entryUrl: `/hosted/${domain}/`,
+          hasCustomFiles: false,
+          filesCount: 0,
+          updatedAtMs: Date.now(),
+        });
+        return;
+      }
+
+      res.json({ hasHostedSite: false });
+    } catch {
+      res.json({ hasHostedSite: false });
+    }
   });
 
-  function serveHostedDomainAsset(
+  app.get('/api/hosted-bundle/:domain', async (req: Request, res: Response) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const domain = isSafeDomainName(String(req.params.domain || ''));
+      if (!domain) {
+        res.status(404).json({ error: 'Not found.' });
+        return;
+      }
+
+      const bareDomain = domain.replace(/^www\./, '');
+      const isCon =
+        domain.endsWith('.con') ||
+        Boolean(BUILTIN_CON_SITES[domain] || BUILTIN_CON_SITES[bareDomain]) ||
+        store.customSites.some(
+          (s) => s.normalizedDomain === domain || s.normalizedDomain === bareDomain
+        );
+
+      const entryHtml = buildInlineHostedBundleHtml(domain);
+      if (entryHtml) {
+        res.json({
+          domain,
+          entryHtml,
+          hasCustomFiles: true,
+          updatedAtMs: Date.now(),
+        });
+        return;
+      }
+
+      const fbBundle = await fetchPublicFirestoreHostedBundle(domain);
+      if (fbBundle) {
+        res.json({
+          domain: fbBundle.resolvedDomain,
+          entryHtml: fbBundle.entryHtml,
+          hasCustomFiles: true,
+          updatedAtMs: fbBundle.updatedAtMs,
+          source: 'firestore',
+        });
+        return;
+      }
+
+      if (isCon) {
+        const siteInfo: ConSiteInfo =
+          BUILTIN_CON_SITES[domain] ||
+          BUILTIN_CON_SITES[bareDomain] ||
+          store.customSites.find(
+            (s) => s.normalizedDomain === domain || s.normalizedDomain === bareDomain
+          ) || {
+            displayName: `${domain} — Hosted Website`,
+            description:
+              'Discover this .con domain hosted on the sandboxed Matore Network.',
+            keywords: ['matore', 'con', 'network'],
+            ownerLabel: 'Webmaster',
+          };
+        res.json({
+          domain,
+          entryHtml: renderDefaultConSiteHtml(domain, siteInfo),
+          hasCustomFiles: false,
+          updatedAtMs: Date.now(),
+        });
+        return;
+      }
+
+      res.status(404).json({ error: 'No hosted website found.' });
+    } catch {
+      res.status(500).json({ error: 'Failed to load hosted website bundle.' });
+    }
+  });
+
+  const HOSTED_HTML_CSP =
+    "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals; default-src https: http: data: blob: 'unsafe-inline' 'unsafe-eval'; style-src https: http: data: blob: 'unsafe-inline'; script-src https: http: data: blob: 'unsafe-inline' 'unsafe-eval'; img-src https: http: data: blob:; font-src https: http: data: blob:; media-src https: http: data: blob:; connect-src https: http: data: blob:; frame-src https: http: data: blob:;";
+
+  function sendHostedHtmlDocument(res: Response, rawHtml: string, resolvedDomain: string): void {
+    const preparedHtml = prepareHostedHtmlForServing(rawHtml, resolvedDomain);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Content-Security-Policy', HOSTED_HTML_CSP);
+    res.send(preparedHtml);
+  }
+
+  async function serveHostedDomainAsset(
     domain: string,
     rawWildcard: string,
     res: Response
-  ): void {
+  ): Promise<void> {
     const bareDomain = domain.replace(/^www\./, '');
     const isCon =
       domain.endsWith('.con') ||
@@ -2725,6 +3118,10 @@ async function startServer() {
 
     const cleanWildcard = rawWildcard.trim().replace(/^\/+/, '');
     const targetPath = cleanWildcard || 'index.html';
+    const isRootHtmlRequest =
+      !cleanWildcard ||
+      cleanWildcard.toLowerCase() === 'index.html' ||
+      cleanWildcard.toLowerCase() === 'index.htm';
     const pathCheck = validateSafeRelativeFilePath(targetPath);
 
     // 1. Check if owner/admin uploaded custom files for this domain (or www./root sibling)
@@ -2736,28 +3133,47 @@ async function startServer() {
           (f) => f.path.toLowerCase() === pathCheck.cleanPath.toLowerCase()
         );
       }
-      if (!fileRec && !cleanWildcard) {
+      if (!fileRec && isRootHtmlRequest) {
         fileRec = findEntryHtmlFile(domainFiles);
       }
 
       if (fileRec) {
         const loc = resolveConfinedSiteFile(fileRec.ownerId, resolvedDomain, fileRec.path);
         if (loc && fs.existsSync(loc.filePath)) {
+          const ext = path.extname(fileRec.path).toLowerCase();
+          if (ext === '.html' || ext === '.htm') {
+            const rawHtml = fs.readFileSync(loc.filePath, 'utf8');
+            sendHostedHtmlDocument(res, rawHtml, resolvedDomain);
+            return;
+          }
+
           res.setHeader('Content-Type', fileRec.mimeType);
           res.setHeader('X-Content-Type-Options', 'nosniff');
           res.setHeader('Access-Control-Allow-Origin', '*');
-          res.setHeader(
-            'Content-Security-Policy',
-            "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; default-src https: http: data: blob: 'unsafe-inline' 'unsafe-eval'; style-src https: http: 'unsafe-inline'; script-src https: http: 'unsafe-inline' 'unsafe-eval'; img-src https: http: data: blob:; font-src https: http: data:; media-src https: http: data: blob:; connect-src https: http:;"
-          );
+          res.setHeader('Cache-Control', 'public, max-age=60');
+          if (ext === '.svg') {
+            res.setHeader(
+              'Content-Security-Policy',
+              "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; img-src data:;"
+            );
+          }
           res.sendFile(loc.filePath);
           return;
         }
       }
     }
 
-    // 2. If no custom file on root entry (cleanWildcard is empty), serve default .con site template
-    if (!cleanWildcard && isCon) {
+    // 2. Fallback to persistent Firestore hosted bundle (survives Render ephemeral restarts & deploys)
+    if (isRootHtmlRequest) {
+      const fbBundle = await fetchPublicFirestoreHostedBundle(domain);
+      if (fbBundle) {
+        sendHostedHtmlDocument(res, fbBundle.entryHtml, fbBundle.resolvedDomain);
+        return;
+      }
+    }
+
+    // 3. If no custom file on root entry (cleanWildcard is empty), serve default .con site template
+    if (isRootHtmlRequest && isCon) {
       const siteInfo: ConSiteInfo =
         BUILTIN_CON_SITES[domain] ||
         BUILTIN_CON_SITES[bareDomain] ||
@@ -2775,6 +3191,7 @@ async function startServer() {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.send(defaultHtml);
       return;
     }
@@ -2782,7 +3199,7 @@ async function startServer() {
     res.status(404).send('File not found.');
   }
 
-  app.get('/hosted/:domain', (req: Request, res: Response) => {
+  app.get('/hosted/:domain', async (req: Request, res: Response) => {
     const domain = isSafeDomainName(String(req.params.domain || ''));
     if (!domain) {
       res.status(404).send('Invalid hosted domain.');
@@ -2792,17 +3209,25 @@ async function startServer() {
       res.redirect(302, `/hosted/${domain}/`);
       return;
     }
-    serveHostedDomainAsset(domain, '', res);
+    try {
+      await serveHostedDomainAsset(domain, '', res);
+    } catch {
+      res.status(500).send('Failed to load hosted website.');
+    }
   });
 
-  app.get('/hosted/:domain/*', (req: Request, res: Response) => {
+  app.get('/hosted/:domain/*', async (req: Request, res: Response) => {
     const domain = isSafeDomainName(String(req.params.domain || ''));
     if (!domain) {
       res.status(404).send('Invalid hosted domain.');
       return;
     }
     const rawWildcard = String((req.params as Record<string, string>)[0] || '');
-    serveHostedDomainAsset(domain, rawWildcard, res);
+    try {
+      await serveHostedDomainAsset(domain, rawWildcard, res);
+    } catch {
+      res.status(500).send('Failed to load hosted website asset.');
+    }
   });
 
   // 11b. OpenSearch & Omnibox Autocomplete Engine Endpoints for Browsers

@@ -95,9 +95,13 @@ export const MtailApp: React.FC<MtailAppProps> = ({
   const [claimDomain, setClaimDomain] = useState<'mtail.com' | 'mtail.con'>(
     'mtail.com'
   );
+  const [claimAvailable, setClaimAvailable] = useState<boolean | null>(null);
+  const [claimCheckMsg, setClaimCheckMsg] = useState<string | null>(null);
+  const [claimSuggestions, setClaimSuggestions] = useState<string[]>([]);
   const [claimError, setClaimError] = useState<string | null>(null);
   const [claiming, setClaiming] = useState(false);
   const [checkingLinkedGoogle, setCheckingLinkedGoogle] = useState(false);
+  const [lastSentBox, setLastSentBox] = useState(false);
 
   useEffect(() => {
     if (matoreAccount || !googleUser) return;
@@ -164,13 +168,55 @@ export const MtailApp: React.FC<MtailAppProps> = ({
 
   useEffect(() => {
     if (!matoreToken || !composeOpen) return;
-    authFetch(`/api/accounts/directory?q=${encodeURIComponent(toEmail)}`)
+    authFetch(`/api/accounts/directory?q=${encodeURIComponent(toEmail.trim())}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { contacts?: DirectoryContact[] } | null) => {
         if (data?.contacts) setContacts(data.contacts);
       })
       .catch(() => undefined);
   }, [matoreToken, composeOpen, toEmail, authFetch]);
+
+  useEffect(() => {
+    if (matoreAccount || !googleUser) return;
+    const cleaned = claimHandle.trim().toLowerCase().split('@')[0];
+    setClaimAvailable(null);
+    setClaimCheckMsg(null);
+    setClaimSuggestions([]);
+    if (!cleaned) return;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      fetch(
+        `/api/accounts/check-handle?handle=${encodeURIComponent(
+          cleaned
+        )}&domain=${encodeURIComponent(claimDomain)}`,
+        { signal: controller.signal }
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .then(
+          (
+            data: {
+              available?: boolean;
+              reason?: string;
+              suggestions?: string[];
+            } | null
+          ) => {
+            if (!data || controller.signal.aborted) return;
+            setClaimAvailable(Boolean(data.available));
+            setClaimCheckMsg(data.reason || null);
+            setClaimSuggestions(
+              Array.isArray(data.suggestions) ? data.suggestions : []
+            );
+          }
+        )
+        .catch(() => undefined);
+    }, 220);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [claimHandle, claimDomain, matoreAccount, googleUser]);
 
   const handleClaimGoogleMailbox = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -277,14 +323,35 @@ export const MtailApp: React.FC<MtailAppProps> = ({
   const handleSendMail = async (e: React.FormEvent) => {
     e.preventDefault();
     setMailError(null);
+    setLastSentBox(false);
+
+    const normalizedTo = toEmail
+      .trim()
+      .toLowerCase()
+      .replace(/^<|>$/g, '')
+      .trim();
+    const trimmedBody = body.trim();
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedTo)) {
+      setMailError(
+        'Enter a valid recipient email address (e.g. team@mtail.con or user@mtail.com).'
+      );
+      return;
+    }
+
+    if (!trimmedBody) {
+      setMailError('Please write a message before sending.');
+      return;
+    }
+
     setSending(true);
     try {
       const res = await authFetch('/api/mail/send', {
         method: 'POST',
         body: JSON.stringify({
-          toEmail: toEmail.trim().toLowerCase(),
+          toEmail: normalizedTo,
           subject: subject.trim(),
-          body: body.trim(),
+          body: trimmedBody,
           replyToId,
           draftId,
         }),
@@ -293,6 +360,12 @@ export const MtailApp: React.FC<MtailAppProps> = ({
         note?: string;
         error?: string;
       };
+      if (res.status === 401) {
+        setMailError('Your Mtail session expired. Please sign in again.');
+        signOutMatore();
+        onOpenAuthModal('signin');
+        return;
+      }
       if (!res.ok) {
         setMailError(data.error || 'Could not send message.');
         return;
@@ -303,8 +376,12 @@ export const MtailApp: React.FC<MtailAppProps> = ({
       setToEmail('');
       setSubject('');
       setBody('');
+      setLastSentBox(true);
       setMailStatus(data.note || 'Message sent.');
-      setTimeout(() => setMailStatus(null), 4000);
+      setTimeout(() => {
+        setMailStatus(null);
+        setLastSentBox(false);
+      }, 6000);
       await loadMessages();
     } catch {
       setMailError('Network error sending email.');
@@ -426,9 +503,14 @@ export const MtailApp: React.FC<MtailAppProps> = ({
                   type="text"
                   required
                   value={claimHandle}
-                  onChange={(e) =>
-                    setClaimHandle(e.target.value.replace(/\s+/g, '').toLowerCase())
-                  }
+                  onChange={(e) => {
+                    const cleaned = e.target.value
+                      .replace(/\s+/g, '')
+                      .toLowerCase()
+                      .split('@')[0];
+                    setClaimHandle(cleaned);
+                    setClaimError(null);
+                  }}
                   placeholder="yourname"
                   className="flex-1 h-11 px-3.5 bg-transparent text-sm font-mono focus:outline-none"
                 />
@@ -436,6 +518,33 @@ export const MtailApp: React.FC<MtailAppProps> = ({
                   @{claimDomain}
                 </span>
               </div>
+
+              {claimAvailable === true ? (
+                <p className="text-xs text-emerald-600 dark:text-emerald-400">
+                  {claimHandle}@{claimDomain} is available
+                </p>
+              ) : claimAvailable === false ? (
+                <div className="space-y-1">
+                  <p className="text-xs text-red-600 dark:text-red-400">
+                    {claimCheckMsg}
+                  </p>
+                  {claimSuggestions.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-zinc-500">Try:</span>
+                      {claimSuggestions.map((sug) => (
+                        <button
+                          key={sug}
+                          type="button"
+                          onClick={() => setClaimHandle(sug)}
+                          className="font-mono text-blue-600 dark:text-blue-400 hover:underline"
+                        >
+                          {sug}@{claimDomain}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : null}
 
               {claimError && (
                 <p className="text-xs text-red-600 dark:text-red-400">{claimError}</p>
@@ -451,7 +560,7 @@ export const MtailApp: React.FC<MtailAppProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={claiming}
+                  disabled={claiming || claimAvailable === false}
                   className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold disabled:opacity-60"
                 >
                   {claiming ? 'Activating...' : 'Activate Mtail Inbox'}
@@ -558,8 +667,20 @@ export const MtailApp: React.FC<MtailAppProps> = ({
       </header>
 
       {mailStatus && (
-        <div className="bg-blue-50 dark:bg-blue-950/40 border-b border-blue-200 dark:border-blue-900/60 px-6 py-2 text-xs text-blue-800 dark:text-blue-300">
-          {mailStatus}
+        <div className="bg-blue-50 dark:bg-blue-950/40 border-b border-blue-200 dark:border-blue-900/60 px-6 py-2 text-xs text-blue-800 dark:text-blue-300 flex items-center justify-between gap-3">
+          <span>{mailStatus}</span>
+          {lastSentBox && folder !== 'sent' && (
+            <button
+              type="button"
+              onClick={() => {
+                setFolder('sent');
+                setSelectedMsg(null);
+              }}
+              className="font-semibold underline hover:no-underline shrink-0"
+            >
+              View Sent →
+            </button>
+          )}
         </div>
       )}
 
@@ -760,6 +881,7 @@ export const MtailApp: React.FC<MtailAppProps> = ({
           aria-modal="true"
         >
           <form
+            noValidate
             onSubmit={(e) => void handleSendMail(e)}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-xl bg-white dark:bg-[#13161C] border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col"
@@ -781,21 +903,28 @@ export const MtailApp: React.FC<MtailAppProps> = ({
             <div className="p-5 space-y-3">
               <div className="space-y-1">
                 <input
-                  type="email"
-                  required
+                  type="text"
+                  inputMode="email"
+                  autoComplete="email"
                   value={toEmail}
-                  onChange={(e) => setToEmail(e.target.value)}
-                  placeholder="To (e.g. friend@mtail.com or team@mtail.con)"
+                  onChange={(e) => {
+                    setToEmail(e.target.value);
+                    if (mailError) setMailError(null);
+                  }}
+                  placeholder="To (e.g. team@mtail.con or friend@mtail.com)"
                   className="w-full h-10 px-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/40"
                 />
                 {contacts.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500 pt-1">
                     <span>Contacts:</span>
-                    {contacts.slice(0, 4).map((c) => (
+                    {contacts.slice(0, 6).map((c) => (
                       <button
                         key={c.mtailEmail}
                         type="button"
-                        onClick={() => setToEmail(c.mtailEmail)}
+                        onClick={() => {
+                          setToEmail(c.mtailEmail);
+                          if (mailError) setMailError(null);
+                        }}
                         className="font-mono text-blue-600 dark:text-blue-400 hover:underline"
                       >
                         {c.mtailEmail}
@@ -815,15 +944,22 @@ export const MtailApp: React.FC<MtailAppProps> = ({
 
               <textarea
                 rows={8}
-                required
                 value={body}
-                onChange={(e) => setBody(e.target.value)}
+                onChange={(e) => {
+                  setBody(e.target.value);
+                  if (mailError) setMailError(null);
+                }}
                 placeholder="Write your message..."
                 className="w-full p-3 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] text-sm resize-none focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
 
               {mailError && (
-                <p className="text-xs text-red-600 dark:text-red-400">{mailError}</p>
+                <div
+                  role="alert"
+                  className="rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 px-3 py-2 text-xs text-red-700 dark:text-red-300 leading-relaxed"
+                >
+                  {mailError}
+                </div>
               )}
             </div>
 

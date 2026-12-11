@@ -17,6 +17,11 @@ import {
 import type { User } from 'firebase/auth';
 import type { IndexedSiteRecord } from '../data/starterSites';
 import { edgeEngine } from '../services/edgeEngine';
+import {
+  deleteHostedBundleFromFirestore,
+  fetchHostedBundleFromFirestore,
+  syncHostedBundleToFirestore,
+} from '../services/hostedSitesSync';
 
 interface SiteFileItem {
   id: string;
@@ -62,6 +67,24 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+function sanitizeUploadFileName(rawName: string): string {
+  const trimmed = rawName.trim();
+  const dotIdx = trimmed.lastIndexOf('.');
+  const rawStem = dotIdx > 0 ? trimmed.slice(0, dotIdx) : trimmed;
+  const rawExt = dotIdx > 0 ? trimmed.slice(dotIdx) : '.html';
+  const cleanStem =
+    rawStem
+      .replace(/\s+/g, '-')
+      .replace(/[^a-zA-Z0-9_-]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'index';
+  const cleanExt =
+    rawExt
+      .toLowerCase()
+      .replace(/[^a-z0-9.]/g, '') || '.html';
+  return `${cleanStem}${cleanExt.startsWith('.') ? cleanExt : `.${cleanExt}`}`;
+}
+
 export const SiteFileManager: React.FC<SiteFileManagerProps> = ({
   site,
   googleUser,
@@ -88,39 +111,89 @@ export const SiteFileManager: React.FC<SiteFileManagerProps> = ({
   const [previewNonce, setPreviewNonce] = useState(Date.now());
   const [privatePreviewHtml, setPrivatePreviewHtml] = useState<string | null>(null);
 
-  const syncDeviceBundle = useCallback(async () => {
-    try {
-      if (site.visibility === 'private' && bearerToken) {
-        const res = await fetch(
-          `/api/site-files/${encodeURIComponent(site.normalizedDomain)}/preview-bundle`,
-          { headers: { Authorization: `Bearer ${bearerToken}` } }
-        );
-        if (res.ok) {
-          const data = await safeJson<{ entryHtml?: string }>(res);
-          setPrivatePreviewHtml(data.entryHtml || null);
+  const syncDeviceBundle = useCallback(
+    async (
+      tokenOverride?: string | null,
+      filesOverride?: SiteFileItem[]
+    ) => {
+      const activeAuthToken = tokenOverride ?? bearerToken;
+      const activeFiles = filesOverride ?? files;
+      const hasHtml = activeFiles.some((f) => /\.html?$/i.test(f.path));
+
+      if (!hasHtml) {
+        if (googleUser && site.ownerId === googleUser.uid) {
+          await deleteHostedBundleFromFirestore(googleUser, site.normalizedDomain);
         }
         return;
       }
 
-      const res = await fetch(
-        `/api/hosted-bundle/${encodeURIComponent(site.normalizedDomain)}`
-      );
-      if (res.ok) {
-        const data = await safeJson<{
-          entryHtml?: string;
-          updatedAtMs?: number;
-        }>(res);
-        if (data.entryHtml) {
-          await edgeEngine.cacheHostedSiteBundle(site.normalizedDomain, {
-            entryHtml: data.entryHtml,
-            updatedAtMs: data.updatedAtMs || Date.now(),
-          });
+      try {
+        if (activeAuthToken) {
+          const res = await fetch(
+            `/api/site-files/${encodeURIComponent(
+              site.normalizedDomain
+            )}/preview-bundle`,
+            { headers: { Authorization: `Bearer ${activeAuthToken}` } }
+          );
+          if (res.ok) {
+            const data = await safeJson<{
+              entryHtml?: string;
+              updatedAtMs?: number;
+            }>(res);
+            if (data.entryHtml) {
+              if (site.visibility === 'private') {
+                setPrivatePreviewHtml(data.entryHtml);
+              } else {
+                await edgeEngine.cacheHostedSiteBundle(site.normalizedDomain, {
+                  entryHtml: data.entryHtml,
+                  updatedAtMs: data.updatedAtMs || Date.now(),
+                });
+              }
+
+              if (googleUser && site.ownerId === googleUser.uid) {
+                const entryFile =
+                  activeFiles.find(
+                    (f) => f.path.toLowerCase() === 'index.html'
+                  ) ||
+                  activeFiles.find(
+                    (f) => f.path.toLowerCase() === 'index.htm'
+                  ) ||
+                  activeFiles.find((f) => /\.html?$/i.test(f.path));
+                await syncHostedBundleToFirestore(googleUser, {
+                  normalizedDomain: site.normalizedDomain,
+                  entryPath: entryFile?.path || 'index.html',
+                  entryHtml: data.entryHtml,
+                  filesCount: activeFiles.length || 1,
+                  visibility: site.visibility,
+                });
+              }
+              return;
+            }
+          }
         }
+
+        const res = await fetch(
+          `/api/hosted-bundle/${encodeURIComponent(site.normalizedDomain)}`
+        );
+        if (res.ok) {
+          const data = await safeJson<{
+            entryHtml?: string;
+            hasCustomFiles?: boolean;
+            updatedAtMs?: number;
+          }>(res);
+          if (data.entryHtml && data.hasCustomFiles !== false) {
+            await edgeEngine.cacheHostedSiteBundle(site.normalizedDomain, {
+              entryHtml: data.entryHtml,
+              updatedAtMs: data.updatedAtMs || Date.now(),
+            });
+          }
+        }
+      } catch {
+        // Non-fatal
       }
-    } catch {
-      // Non-fatal
-    }
-  }, [site.normalizedDomain, site.visibility, bearerToken]);
+    },
+    [site.normalizedDomain, site.visibility, site.ownerId, bearerToken, files, googleUser]
+  );
 
   // Resolve server Bearer token (matching site owner: Google webmaster vs Matore account) & claim domain ownership
   useEffect(() => {
@@ -155,7 +228,7 @@ export const SiteFileManager: React.FC<SiteFileManagerProps> = ({
           }
           activeToken = bridgeData.token;
 
-          await fetch(
+          const claimRes = await fetch(
             `/api/site-files/${encodeURIComponent(site.normalizedDomain)}/claim`,
             {
               method: 'POST',
@@ -170,8 +243,14 @@ export const SiteFileManager: React.FC<SiteFileManagerProps> = ({
               }),
             }
           );
+          if (!claimRes.ok) {
+            const claimErr = await safeJson<{ error?: string }>(claimRes);
+            throw new Error(
+              claimErr.error || 'Could not verify domain ownership for File Manager.'
+            );
+          }
         } else if (activeToken) {
-          await fetch(
+          const claimRes = await fetch(
             `/api/site-files/${encodeURIComponent(site.normalizedDomain)}/claim`,
             {
               method: 'POST',
@@ -182,6 +261,12 @@ export const SiteFileManager: React.FC<SiteFileManagerProps> = ({
               body: JSON.stringify({ visibility: site.visibility }),
             }
           );
+          if (!claimRes.ok) {
+            const claimErr = await safeJson<{ error?: string }>(claimRes);
+            throw new Error(
+              claimErr.error || 'Could not claim domain ownership for File Manager.'
+            );
+          }
         }
 
         if (!activeToken) {
@@ -206,8 +291,70 @@ export const SiteFileManager: React.FC<SiteFileManagerProps> = ({
           throw new Error(listData.error || 'Could not load website files.');
         }
         if (cancelled) return;
-        setFiles(Array.isArray(listData.files) ? listData.files : []);
-        setUsedBytes(typeof listData.usedBytes === 'number' ? listData.usedBytes : 0);
+
+        let loadedFiles = Array.isArray(listData.files) ? listData.files : [];
+        let loadedUsed = typeof listData.usedBytes === 'number' ? listData.usedBytes : 0;
+
+        // If server filesystem was reset (e.g. Render spin-down/deploy), restore saved HTML from Firestore or local device cache
+        if (loadedFiles.length === 0) {
+          const cloudBundle = useGoogleOwner
+            ? await fetchHostedBundleFromFirestore(site.normalizedDomain)
+            : null;
+          const localBundle = !cloudBundle
+            ? await edgeEngine.getCachedHostedSiteBundle(site.normalizedDomain)
+            : null;
+          const restoreHtml = cloudBundle?.entryHtml || localBundle?.entryHtml || '';
+          const restorePath = cloudBundle?.entryPath || 'index.html';
+
+          if (restoreHtml && !cancelled) {
+            const restoreRes = await fetch(
+              `/api/site-files/${encodeURIComponent(site.normalizedDomain)}`,
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${activeToken}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  path: restorePath,
+                  textContent: restoreHtml,
+                }),
+              }
+            );
+            if (restoreRes.ok) {
+              const afterListRes = await fetch(
+                `/api/site-files/${encodeURIComponent(site.normalizedDomain)}`,
+                { headers: { Authorization: `Bearer ${activeToken}` } }
+              );
+              if (afterListRes.ok) {
+                const afterData = await safeJson<{
+                  files?: SiteFileItem[];
+                  usedBytes?: number;
+                }>(afterListRes);
+                if (Array.isArray(afterData.files)) {
+                  loadedFiles = afterData.files;
+                  loadedUsed =
+                    typeof afterData.usedBytes === 'number'
+                      ? afterData.usedBytes
+                      : loadedUsed;
+                  setStatus(
+                    cloudBundle
+                      ? `Restored ${restorePath} from cloud backup.`
+                      : `Restored ${restorePath} from device backup.`
+                  );
+                  setTimeout(() => setStatus(null), 4000);
+                }
+              }
+            }
+          }
+        } else {
+          // Ensure pre-existing server-hosted files are synced to Firestore & device cache
+          void syncDeviceBundle(activeToken, loadedFiles);
+        }
+
+        if (cancelled) return;
+        setFiles(loadedFiles);
+        setUsedBytes(loadedUsed);
       } catch (err) {
         if (!cancelled) {
           setError(
@@ -239,9 +386,10 @@ export const SiteFileManager: React.FC<SiteFileManagerProps> = ({
       error?: string;
     }>(res);
     if (res.ok) {
-      setFiles(Array.isArray(data.files) ? data.files : []);
+      const nextFiles = Array.isArray(data.files) ? data.files : [];
+      setFiles(nextFiles);
       setUsedBytes(typeof data.usedBytes === 'number' ? data.usedBytes : 0);
-      await syncDeviceBundle();
+      await syncDeviceBundle(bearerToken, nextFiles);
     }
   }, [bearerToken, site.normalizedDomain, syncDeviceBundle]);
 
@@ -343,7 +491,7 @@ export const SiteFileManager: React.FC<SiteFileManagerProps> = ({
       setPreviewNonce(Date.now());
       setStatus('Created starter index.html, styles.css, and logo.svg.');
       setTimeout(() => setStatus(null), 3500);
-      await syncDeviceBundle();
+      await syncDeviceBundle(bearerToken, nextFiles);
       const idx = nextFiles.find((f) => f.path === 'index.html');
       if (idx) void openFileInEditor(idx);
     } finally {
@@ -411,13 +559,7 @@ export const SiteFileManager: React.FC<SiteFileManagerProps> = ({
           );
           break;
         }
-        const safeUploadName =
-          file.name
-            .trim()
-            .replace(/\s+/g, '-')
-            .replace(/[^a-zA-Z0-9._-]/g, '-')
-            .replace(/-+/g, '-')
-            .replace(/^-+/, '') || 'page.html';
+        const safeUploadName = sanitizeUploadFileName(file.name);
         const buf = await file.arrayBuffer();
         const b64 = arrayBufferToBase64(buf);
         const res = await fetch(
@@ -615,19 +757,25 @@ export const SiteFileManager: React.FC<SiteFileManagerProps> = ({
             </span>
           </div>
           {site.visibility === 'private' ? (
-            <iframe
-              key={previewNonce}
-              title={`Preview of ${site.normalizedDomain}`}
-              srcDoc={privatePreviewHtml || ''}
-              sandbox="allow-scripts"
-              className="w-full h-[420px] bg-white border-0"
-            />
+            privatePreviewHtml ? (
+              <iframe
+                key={previewNonce}
+                title={`Preview of ${site.normalizedDomain}`}
+                srcDoc={privatePreviewHtml}
+                sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
+                className="w-full h-[420px] bg-white border-0"
+              />
+            ) : (
+              <div className="w-full h-[420px] flex items-center justify-center text-xs text-zinc-500">
+                Loading private sandbox preview...
+              </div>
+            )
           ) : (
             <iframe
               key={previewNonce}
               title={`Preview of ${site.normalizedDomain}`}
               src={`/hosted/${encodeURIComponent(site.normalizedDomain)}/?v=${previewNonce}`}
-              sandbox="allow-scripts"
+              sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
               className="w-full h-[420px] bg-white border-0"
             />
           )}

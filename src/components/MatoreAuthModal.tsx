@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -89,6 +89,9 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
   const [domain, setDomain] = useState<'mtail.com' | 'mtail.con'>('mtail.com');
   const [handleChecking, setHandleChecking] = useState(false);
   const [handleAvailable, setHandleAvailable] = useState<boolean | null>(null);
+  const [checkedAvailableEmail, setCheckedAvailableEmail] = useState<string | null>(
+    null
+  );
   const [handleMessage, setHandleMessage] = useState<string | null>(null);
   const [handleSuggestions, setHandleSuggestions] = useState<string[]>([]);
 
@@ -105,6 +108,8 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showSignupPassword, setShowSignupPassword] = useState(false);
+  const [signupConflict, setSignupConflict] = useState(false);
+  const submittingSignupRef = useRef(false);
 
   const todayIso = new Date().toISOString().split('T')[0];
 
@@ -114,6 +119,18 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
     setStep(1);
     setError(null);
     setGoogleDomainBlocked(false);
+    setFirstName('');
+    setLastName('');
+    setDob('');
+    setGender('prefer_not_to_say');
+    setHandle('');
+    setDomain('mtail.com');
+    setHandleChecking(false);
+    setHandleAvailable(null);
+    setCheckedAvailableEmail(null);
+    setHandleMessage(null);
+    setHandleSuggestions([]);
+    setRecoveryPhone('');
     setRecoveryEmailInput('');
     setVerificationMethod(isLikelyExternalHost() ? 'direct' : 'google');
     setVerifiedEmail('');
@@ -121,6 +138,8 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
     setVerificationToken('');
     setPassword('');
     setConfirmPassword('');
+    setSignupConflict(false);
+    submittingSignupRef.current = false;
   }, [open, initialMode]);
 
   useEffect(() => {
@@ -135,14 +154,18 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
   // Live uniqueness check for @mtail.com / @mtail.con
   useEffect(() => {
     if (mode !== 'signup' || step !== 3) return;
-    const cleaned = handle.trim().toLowerCase();
+    const cleaned = handle.trim().toLowerCase().split('@')[0];
+    setHandleAvailable(null);
+    setCheckedAvailableEmail(null);
+    setHandleMessage(null);
+    setHandleSuggestions([]);
+
     if (!cleaned) {
-      setHandleAvailable(null);
-      setHandleMessage(null);
-      setHandleSuggestions([]);
+      setHandleChecking(false);
       return;
     }
 
+    const candidateEmail = `${cleaned}@${domain}`;
     const controller = new AbortController();
     setHandleChecking(true);
     const timer = window.setTimeout(() => {
@@ -152,7 +175,7 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
         )}&domain=${encodeURIComponent(domain)}`,
         { signal: controller.signal }
       )
-        .then((r) => r.json())
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error('Check failed'))))
         .then(
           (data: {
             available?: boolean;
@@ -160,14 +183,21 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
             suggestions?: string[];
           }) => {
             if (controller.signal.aborted) return;
-            setHandleAvailable(Boolean(data.available));
+            const ok = Boolean(data.available);
+            setHandleAvailable(ok);
+            setCheckedAvailableEmail(ok ? candidateEmail : null);
             setHandleMessage(data.reason || null);
             setHandleSuggestions(
               Array.isArray(data.suggestions) ? data.suggestions : []
             );
           }
         )
-        .catch(() => undefined)
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setHandleAvailable(null);
+            setCheckedAvailableEmail(null);
+          }
+        })
         .finally(() => {
           if (!controller.signal.aborted) setHandleChecking(false);
         });
@@ -268,12 +298,17 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
   const handleStep3Next = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const cleaned = handle.trim().toLowerCase();
+    const cleaned = handle.trim().toLowerCase().split('@')[0];
     if (!cleaned) {
       setError('Choose a username for your Matore Email.');
       return;
     }
-    if (handleAvailable === true) {
+    const candidateEmail = `${cleaned}@${domain}`;
+    if (
+      !handleChecking &&
+      handleAvailable === true &&
+      checkedAvailableEmail === candidateEmail
+    ) {
       setStep(4);
       return;
     }
@@ -285,22 +320,30 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
           cleaned
         )}&domain=${encodeURIComponent(domain)}`
       );
+      if (!res.ok) {
+        setError('Unable to verify username availability right now.');
+        return;
+      }
       const data = (await res.json()) as {
         available?: boolean;
         reason?: string;
         suggestions?: string[];
       };
-      setHandleAvailable(Boolean(data.available));
+      const ok = Boolean(data.available);
+      setHandleAvailable(ok);
+      setCheckedAvailableEmail(ok ? candidateEmail : null);
       setHandleMessage(data.reason || null);
       setHandleSuggestions(
         Array.isArray(data.suggestions) ? data.suggestions : []
       );
-      if (!data.available) {
+      if (!ok) {
         setError(data.reason || 'Please pick an available username.');
         return;
       }
       setStep(4);
     } catch {
+      setHandleAvailable(null);
+      setCheckedAvailableEmail(null);
       setError('Unable to verify username availability right now.');
     } finally {
       setHandleChecking(false);
@@ -438,7 +481,9 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
 
   const handleCompleteSignup = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingSignupRef.current) return;
     setError(null);
+    setSignupConflict(false);
     if (password.length < 8) {
       setError('Use 8 or more characters for your password.');
       return;
@@ -448,15 +493,17 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
       return;
     }
 
+    submittingSignupRef.current = true;
     setLoading(true);
     try {
+      const cleanedHandle = handle.trim().toLowerCase().split('@')[0];
       const res = await fetch('/api/accounts/signup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           firstName: firstName.trim(),
           lastName: lastName.trim(),
-          handle: handle.trim().toLowerCase(),
+          handle: cleanedHandle,
           domain,
           recoveryType: verifiedEmail.includes('@') ? 'email' : 'phone',
           recoveryContact: verifiedEmail,
@@ -472,6 +519,11 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
         error?: string;
       };
       if (!res.ok || !data.token || !data.account) {
+        if (res.status === 409) {
+          setSignupConflict(true);
+          setHandleAvailable(false);
+          setCheckedAvailableEmail(null);
+        }
         setError(data.error || 'Could not create Matore Account.');
         return;
       }
@@ -481,6 +533,7 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
     } catch {
       setError('Network error creating account.');
     } finally {
+      submittingSignupRef.current = false;
       setLoading(false);
     }
   };
@@ -848,7 +901,14 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
                       <button
                         key={dom}
                         type="button"
-                        onClick={() => setDomain(dom)}
+                        onClick={() => {
+                          setDomain(dom);
+                          setHandleAvailable(null);
+                          setCheckedAvailableEmail(null);
+                          setHandleMessage(null);
+                          setHandleSuggestions([]);
+                          setError(null);
+                        }}
                         className={`flex-1 py-1.5 text-xs font-mono font-medium rounded-lg transition-colors ${
                           domain === dom
                             ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs'
@@ -865,11 +925,21 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
                       type="text"
                       required
                       value={handle}
-                      onChange={(e) =>
-                        setHandle(
-                          e.target.value.replace(/\s+/g, '').toLowerCase()
-                        )
-                      }
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(/\s+/g, '').toLowerCase();
+                        if (raw.endsWith('@mtail.con')) {
+                          setDomain('mtail.con');
+                        } else if (raw.endsWith('@mtail.com')) {
+                          setDomain('mtail.com');
+                        }
+                        const cleaned = raw.split('@')[0];
+                        setHandle(cleaned);
+                        setHandleAvailable(null);
+                        setCheckedAvailableEmail(null);
+                        setHandleMessage(null);
+                        setHandleSuggestions([]);
+                        if (error) setError(null);
+                      }}
                       placeholder="username"
                       className="flex-1 h-11 px-3.5 bg-transparent text-sm font-mono focus:outline-none"
                     />
@@ -882,11 +952,13 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
                     <p className="text-xs text-zinc-500">
                       Checking availability...
                     </p>
-                  ) : handleAvailable === true ? (
+                  ) : handleAvailable === true &&
+                    checkedAvailableEmail ===
+                      `${handle.trim().toLowerCase().split('@')[0]}@${domain}` ? (
                     <p className="text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
                       <Check className="w-3.5 h-3.5" />
                       <span>
-                        {handle.trim().toLowerCase()}@{domain} is available
+                        {handle.trim().toLowerCase().split('@')[0]}@{domain} is available
                       </span>
                     </p>
                   ) : handleAvailable === false ? (
@@ -901,7 +973,12 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
                             <button
                               key={sug}
                               type="button"
-                              onClick={() => setHandle(sug)}
+                              onClick={() => {
+                                setHandle(sug);
+                                setHandleAvailable(null);
+                                setCheckedAvailableEmail(null);
+                                setError(null);
+                              }}
                               className="font-mono text-blue-600 dark:text-blue-400 hover:underline"
                             >
                               {sug}@{domain}
@@ -1175,9 +1252,24 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
                   </div>
 
                   {error && (
-                    <p className="text-xs text-red-600 dark:text-red-400">
-                      {error}
-                    </p>
+                    <div className="space-y-1.5">
+                      <p className="text-xs text-red-600 dark:text-red-400">
+                        {error}
+                      </p>
+                      {signupConflict && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setSignupConflict(false);
+                            setStep(3);
+                          }}
+                          className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                        >
+                          Choose a different Mtail username →
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   <div className="flex justify-end pt-2">

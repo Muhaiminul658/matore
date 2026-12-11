@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Code2, ExternalLink, FileText, Globe, X } from 'lucide-react';
 import { edgeEngine } from '../services/edgeEngine';
+import { fetchHostedBundleFromFirestore } from '../services/hostedSitesSync';
 import type { UnifiedSearchResult } from '../services/searchService';
 import { extractDomainFromResultUrl, toSafeHttpUrl } from '../utils/domainUtils';
 
@@ -45,6 +46,7 @@ export const PageReaderModal: React.FC<PageReaderModalProps> = ({
 
   const [hostedEntryUrl, setHostedEntryUrl] = useState<string | null>(null);
   const [deviceBundleHtml, setDeviceBundleHtml] = useState<string | null>(null);
+  const [loadingHostedSite, setLoadingHostedSite] = useState(false);
   const [viewMode, setViewMode] = useState<'website' | 'summary'>('website');
   const [iconFailed, setIconFailed] = useState(false);
 
@@ -61,6 +63,7 @@ export const PageReaderModal: React.FC<PageReaderModalProps> = ({
     setWikiSummary(null);
     setHostedEntryUrl(null);
     setDeviceBundleHtml(null);
+    setLoadingHostedSite(false);
     setViewMode('website');
     setIconFailed(false);
 
@@ -75,6 +78,7 @@ export const PageReaderModal: React.FC<PageReaderModalProps> = ({
       result.displayDomain.endsWith('.con') ||
       host.endsWith('.con');
     if ((result.source === 'edge' || isConTarget) && host) {
+      setLoadingHostedSite(true);
       fetch(`/api/hosted-manifest/${encodeURIComponent(host)}`, {
         signal: controller.signal,
       })
@@ -83,12 +87,13 @@ export const PageReaderModal: React.FC<PageReaderModalProps> = ({
           async (
             manifest: {
               hasHostedSite?: boolean;
+              hasCustomFiles?: boolean;
               entryUrl?: string;
               updatedAtMs?: number;
             } | null
           ) => {
             if (controller.signal.aborted) return;
-            if (manifest?.hasHostedSite && manifest.entryUrl) {
+            if (manifest?.hasHostedSite && manifest.hasCustomFiles && manifest.entryUrl) {
               setHostedEntryUrl(
                 `${manifest.entryUrl}${
                   manifest.entryUrl.includes('?') ? '&' : '?'
@@ -99,8 +104,8 @@ export const PageReaderModal: React.FC<PageReaderModalProps> = ({
                 signal: controller.signal,
               })
                 .then((rb) => (rb.ok ? rb.json() : null))
-                .then((bundleData: { entryHtml?: string; updatedAtMs?: number } | null) => {
-                  if (bundleData?.entryHtml) {
+                .then((bundleData: { entryHtml?: string; hasCustomFiles?: boolean; updatedAtMs?: number } | null) => {
+                  if (bundleData?.entryHtml && bundleData.hasCustomFiles !== false) {
                     void edgeEngine.cacheHostedSiteBundle(host, {
                       entryHtml: bundleData.entryHtml,
                       updatedAtMs: bundleData.updatedAtMs || Date.now(),
@@ -111,10 +116,23 @@ export const PageReaderModal: React.FC<PageReaderModalProps> = ({
               return;
             }
 
-            // Fallback to temporary device edge cache if offline or unavailable
+            // Fallback to device edge cache or Firestore hostedSites if server disk has no custom files
             const cachedBundle = await edgeEngine.getCachedHostedSiteBundle(host);
             if (!controller.signal.aborted && cachedBundle?.entryHtml) {
               setDeviceBundleHtml(cachedBundle.entryHtml);
+              return;
+            }
+
+            const cloudBundle = await fetchHostedBundleFromFirestore(host);
+            if (!controller.signal.aborted && cloudBundle?.entryHtml) {
+              setDeviceBundleHtml(cloudBundle.entryHtml);
+              return;
+            }
+
+            if (!controller.signal.aborted && (manifest?.entryUrl || isConTarget)) {
+              const fallbackUrl =
+                manifest?.entryUrl || `/hosted/${encodeURIComponent(host)}/`;
+              setHostedEntryUrl(fallbackUrl);
             }
           }
         )
@@ -122,6 +140,20 @@ export const PageReaderModal: React.FC<PageReaderModalProps> = ({
           const cachedBundle = await edgeEngine.getCachedHostedSiteBundle(host);
           if (!controller.signal.aborted && cachedBundle?.entryHtml) {
             setDeviceBundleHtml(cachedBundle.entryHtml);
+            return;
+          }
+          const cloudBundle = await fetchHostedBundleFromFirestore(host);
+          if (!controller.signal.aborted && cloudBundle?.entryHtml) {
+            setDeviceBundleHtml(cloudBundle.entryHtml);
+            return;
+          }
+          if (!controller.signal.aborted && isConTarget) {
+            setHostedEntryUrl(`/hosted/${encodeURIComponent(host)}/`);
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setLoadingHostedSite(false);
           }
         });
     }
@@ -269,18 +301,29 @@ export const PageReaderModal: React.FC<PageReaderModalProps> = ({
             <h2 id="page-reader-title" className="sr-only">
               {result.title}
             </h2>
-            {hostedEntryUrl ? (
+            {deviceBundleHtml ? (
+              <iframe
+                title={result.title}
+                srcDoc={deviceBundleHtml}
+                sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
+                className="w-full h-[65vh] bg-white border-0"
+              />
+            ) : hostedEntryUrl ? (
               <iframe
                 title={result.title}
                 src={hostedEntryUrl}
-                sandbox="allow-scripts"
+                sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
                 className="w-full h-[65vh] bg-white border-0"
               />
+            ) : loadingHostedSite ? (
+              <div className="w-full h-[65vh] flex items-center justify-center text-sm text-zinc-500 dark:text-zinc-400">
+                Loading {cleanDomain || 'hosted site'}...
+              </div>
             ) : (
               <iframe
                 title={result.title}
-                srcDoc={deviceBundleHtml || ''}
-                sandbox="allow-scripts"
+                src={`/hosted/${encodeURIComponent(cleanDomain)}/`}
+                sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
                 className="w-full h-[65vh] bg-white border-0"
               />
             )}

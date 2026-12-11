@@ -35,6 +35,10 @@ import {
   isUnauthorizedDomainError,
 } from '../services/firebase';
 import { handleFirestoreError, OperationType } from '../services/firestoreErrors';
+import {
+  deleteHostedBundleFromFirestore,
+  updateHostedBundleVisibilityInFirestore,
+} from '../services/hostedSitesSync';
 import type { UnifiedSearchResult } from '../services/searchService';
 import {
   domainToDocId,
@@ -393,6 +397,13 @@ export const WebmasterConsole: React.FC<WebmasterConsoleProps> = ({
 
           if (editingSite.normalizedDomain !== updatedRecord.normalizedDomain) {
             await edgeEngine.removeLocalSite(editingSite.normalizedDomain);
+            await deleteHostedBundleFromFirestore(user, editingSite.normalizedDomain);
+          } else {
+            await updateHostedBundleVisibilityInFirestore(
+              user,
+              updatedRecord.normalizedDomain,
+              visibility
+            );
           }
           await syncGoogleDomainClaim(
             updatedRecord.normalizedDomain,
@@ -535,6 +546,7 @@ export const WebmasterConsole: React.FC<WebmasterConsoleProps> = ({
           handleFirestoreError(error, OperationType.DELETE, docPath);
         }
 
+        await deleteHostedBundleFromFirestore(user, site.normalizedDomain);
         // Clean up any hosted site files & release the 6 MB quota on the server
         try {
           const fbIdToken = await user.getIdToken();

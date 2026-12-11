@@ -26,18 +26,33 @@ interface MatoreAccountContextValue {
 
 const MatoreAccountContext = createContext<MatoreAccountContextValue | null>(null);
 
+const MATORE_TOKEN_STORAGE_KEY = 'matore_session_token';
+
+function readStoredToken(): string | null {
+  try {
+    const val = localStorage.getItem(MATORE_TOKEN_STORAGE_KEY);
+    return val && val.includes('.') ? val : null;
+  } catch {
+    return null;
+  }
+}
+
 export function MatoreAccountProvider({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  // Held strictly in React state / JS memory (never localStorage/sessionStorage)
-  const [matoreToken, setMatoreToken] = useState<string | null>(null);
+  const [matoreToken, setMatoreToken] = useState<string | null>(() => readStoredToken());
   const [matoreAccount, setMatoreAccount] = useState<MatoreAccount | null>(null);
   const [unreadInboxCount, setUnreadInboxCount] = useState(0);
 
   const setMatoreSession = useCallback(
     (token: string, account: MatoreAccount) => {
+      try {
+        localStorage.setItem(MATORE_TOKEN_STORAGE_KEY, token);
+      } catch {
+        // Ignore storage write errors
+      }
       setMatoreToken(token);
       setMatoreAccount(account);
     },
@@ -45,6 +60,11 @@ export function MatoreAccountProvider({
   );
 
   const signOutMatore = useCallback(() => {
+    try {
+      localStorage.removeItem(MATORE_TOKEN_STORAGE_KEY);
+    } catch {
+      // Ignore storage remove errors
+    }
     setMatoreToken(null);
     setMatoreAccount(null);
     setUnreadInboxCount(0);
@@ -67,10 +87,36 @@ export function MatoreAccountProvider({
   useEffect(() => {
     if (!matoreToken) return;
     let cancelled = false;
+
+    if (!matoreAccount) {
+      fetch('/api/accounts/me', {
+        headers: { Authorization: `Bearer ${matoreToken}` },
+      })
+        .then(async (r) => {
+          if (r.status === 401) {
+            if (!cancelled) signOutMatore();
+            return null;
+          }
+          return r.ok ? ((await r.json()) as { account?: MatoreAccount }) : null;
+        })
+        .then((data) => {
+          if (!cancelled && data?.account) {
+            setMatoreAccount(data.account);
+          }
+        })
+        .catch(() => undefined);
+    }
+
     fetch('/api/mail/messages?box=inbox', {
       headers: { Authorization: `Bearer ${matoreToken}` },
     })
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => {
+        if (r.status === 401) {
+          if (!cancelled) signOutMatore();
+          return null;
+        }
+        return r.ok ? r.json() : null;
+      })
       .then((data: { unreadInbox?: number } | null) => {
         if (!cancelled && typeof data?.unreadInbox === 'number') {
           setUnreadInboxCount(data.unreadInbox);
@@ -80,7 +126,7 @@ export function MatoreAccountProvider({
     return () => {
       cancelled = true;
     };
-  }, [matoreToken]);
+  }, [matoreToken, matoreAccount, signOutMatore]);
 
   return (
     <MatoreAccountContext.Provider
