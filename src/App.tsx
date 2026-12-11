@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Mail, Moon, Sun } from 'lucide-react';
+import { AiAnswerCard } from './components/AiAnswerCard';
 import { AnimatedMatoreLogo } from './components/AnimatedMatoreLogo';
 import { AppLauncherMenu } from './components/AppLauncherMenu';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -16,6 +17,12 @@ import {
   MatoreAccountProvider,
   useMatoreAccount,
 } from './context/MatoreAccountContext';
+import {
+  fetchDataSavingAiAnswer,
+  isAiSearchPaused,
+  setAiSearchPaused,
+  type AiSearchAnswer,
+} from './services/aiSearchService';
 import { edgeEngine, type SearchFilterTab } from './services/edgeEngine';
 import {
   executeHybridSearch,
@@ -23,6 +30,7 @@ import {
   type ImageSearchResult,
   type UnifiedSearchResult,
 } from './services/searchService';
+import { shouldTriggerAiSearch } from './utils/aiIntent';
 
 type AppView = 'home' | 'results' | 'console' | 'mail' | 'browser';
 
@@ -67,6 +75,11 @@ function MatoreSearchApp() {
   const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup'>(
     'signin'
   );
+
+  const [aiPaused, setAiPaused] = useState<boolean>(isAiSearchPaused);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiAnswer, setAiAnswer] = useState<AiSearchAnswer | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0);
@@ -126,6 +139,9 @@ function MatoreSearchApp() {
         setSelectedResult(null);
         setResults([]);
         setImages([]);
+        setAiLoading(false);
+        setAiAnswer(null);
+        setAiError(null);
         if (options?.pushUrl !== false) {
           window.history.pushState({}, '', '/');
         }
@@ -192,8 +208,35 @@ function MatoreSearchApp() {
       setSearching(true);
       setResults(directModalResult ? [directModalResult] : []);
       setImages([]);
+      setAiAnswer(null);
+      setAiError(null);
       if (directModalResult) {
         setSelectedResult(directModalResult);
+      }
+
+      if (!isAiSearchPaused() && shouldTriggerAiSearch(trimmed, tab)) {
+        setAiLoading(true);
+        void fetchDataSavingAiAnswer(trimmed, tab, controller.signal)
+          .then((ans) => {
+            if (reqId === requestSeqRef.current) {
+              setAiAnswer(ans);
+            }
+          })
+          .catch((err) => {
+            if ((err as Error)?.name === 'AbortError') return;
+            if (reqId === requestSeqRef.current) {
+              setAiError(
+                err instanceof Error ? err.message : 'Unable to load AI answer.'
+              );
+            }
+          })
+          .finally(() => {
+            if (reqId === requestSeqRef.current) {
+              setAiLoading(false);
+            }
+          });
+      } else {
+        setAiLoading(false);
       }
 
       try {
@@ -285,8 +328,54 @@ function MatoreSearchApp() {
     setResults([]);
     setImages([]);
     setSearchError(null);
+    setAiLoading(false);
+    setAiAnswer(null);
+    setAiError(null);
     window.history.pushState({}, '', '/');
   }, []);
+
+  const toggleAiPaused = useCallback(() => {
+    const nextPaused = !aiPaused;
+    setAiPaused(nextPaused);
+    setAiSearchPaused(nextPaused);
+
+    if (nextPaused) {
+      setAiLoading(false);
+      setAiAnswer(null);
+      setAiError(null);
+      return;
+    }
+
+    if (
+      view === 'results' &&
+      activeQuery.trim() &&
+      shouldTriggerAiSearch(activeQuery, activeTab)
+    ) {
+      const reqId = requestSeqRef.current;
+      const signal = abortControllerRef.current?.signal;
+      setAiLoading(true);
+      setAiError(null);
+      void fetchDataSavingAiAnswer(activeQuery, activeTab, signal)
+        .then((ans) => {
+          if (reqId === requestSeqRef.current) {
+            setAiAnswer(ans);
+          }
+        })
+        .catch((err) => {
+          if ((err as Error)?.name === 'AbortError') return;
+          if (reqId === requestSeqRef.current) {
+            setAiError(
+              err instanceof Error ? err.message : 'Unable to load AI answer.'
+            );
+          }
+        })
+        .finally(() => {
+          if (reqId === requestSeqRef.current) {
+            setAiLoading(false);
+          }
+        });
+    }
+  }, [aiPaused, view, activeQuery, activeTab]);
 
   const openWebmasterConsole = useCallback(() => {
     abortControllerRef.current?.abort();
@@ -501,18 +590,21 @@ function MatoreSearchApp() {
 
                   <div className="mt-8 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-zinc-500 dark:text-zinc-400">
                     <span>Try:</span>
-                    {['aurora.con', 'app.kesug.com', 'Quantum computing'].map(
-                      (sample) => (
-                        <button
-                          key={sample}
-                          type="button"
-                          onClick={() => void runSearch(sample, 'all')}
-                          className="hover:text-zinc-900 dark:hover:text-zinc-100 underline underline-offset-4 decoration-zinc-300 dark:decoration-zinc-700 transition-colors"
-                        >
-                          {sample}
-                        </button>
-                      )
-                    )}
+                    {[
+                      'aurora.con',
+                      'app.kesug.com',
+                      'Quantum computing',
+                      'Why is the sky blue?',
+                    ].map((sample) => (
+                      <button
+                        key={sample}
+                        type="button"
+                        onClick={() => void runSearch(sample, 'all')}
+                        className="hover:text-zinc-900 dark:hover:text-zinc-100 underline underline-offset-4 decoration-zinc-300 dark:decoration-zinc-700 transition-colors"
+                      >
+                        {sample}
+                      </button>
+                    ))}
                     <button
                       type="button"
                       onClick={() => void runSearch('Himalayas', 'images')}
@@ -689,7 +781,7 @@ function MatoreSearchApp() {
                       : 'sm:pl-[104px] max-w-[784px]'
                   }
                 >
-                  <div className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums mb-3 min-h-[18px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400 tabular-nums mb-3 min-h-[18px]">
                     {searching && resultCount === 0 ? (
                       <span>Searching...</span>
                     ) : (
@@ -699,7 +791,26 @@ function MatoreSearchApp() {
                         seconds)
                       </span>
                     )}
+                    {aiPaused && shouldTriggerAiSearch(activeQuery, activeTab) && (
+                      <button
+                        type="button"
+                        onClick={toggleAiPaused}
+                        className="text-blue-600 dark:text-blue-400 hover:underline underline-offset-2 font-medium"
+                      >
+                        Resume AI Answer
+                      </button>
+                    )}
                   </div>
+
+                  {activeTab !== 'images' && (
+                    <AiAnswerCard
+                      loading={aiLoading}
+                      answer={aiAnswer}
+                      error={aiError}
+                      paused={aiPaused}
+                      onTogglePause={toggleAiPaused}
+                    />
+                  )}
 
                   {searchError && (
                     <div className="mb-4 text-sm text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-xl px-4 py-2.5">

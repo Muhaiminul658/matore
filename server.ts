@@ -7,6 +7,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import nodemailer from 'nodemailer';
+import { GoogleGenAI, Type } from '@google/genai';
 
 dotenv.config();
 
@@ -4294,6 +4295,658 @@ async function startServer() {
     } finally {
       clearTimeout(timer);
     }
+  });
+
+  // 14. Data-Saving Search AI Endpoint (only answers genuine questions; skips URLs & company names)
+  let geminiClient: GoogleGenAI | null = null;
+  function getGeminiClient(): GoogleGenAI | null {
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
+    if (!geminiClient) {
+      geminiClient = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+    }
+    return geminiClient;
+  }
+
+  interface AiSearchSource {
+    title: string;
+    url: string;
+    domain: string;
+  }
+
+  interface CachedAiSearchResult {
+    skipped: boolean;
+    lines: string[];
+    sources: AiSearchSource[];
+    expiresAt: number;
+  }
+  const aiSearchCache = new Map<string, CachedAiSearchResult>();
+
+  const SERVER_KNOWN_COMPANIES = new Set([
+    'google', 'openai', 'apple', 'microsoft', 'meta', 'facebook', 'instagram',
+    'whatsapp', 'youtube', 'amazon', 'netflix', 'tesla', 'spacex', 'nvidia',
+    'amd', 'intel', 'samsung', 'sony', 'toyota', 'honda', 'nike', 'adidas',
+    'daraz', 'bkash', 'nagad', 'rocket', 'upay', 'pathao', 'foodpanda',
+    'chaldal', 'rokomari', 'bikroy', 'grameenphone', 'robi', 'airtel',
+    'banglalink', 'teletalk', 'walton', 'beximco', 'aarong', 'startech',
+    'ryans', 'matore', 'mtail', 'spotify', 'discord', 'telegram', 'tiktok',
+    'twitter', 'x', 'adobe', 'oracle', 'ibm', 'paypal', 'stripe', 'vercel',
+    'render', 'firebase', 'cloudflare', 'github', 'gitlab', 'reddit',
+    'linkedin', 'wikipedia', 'wikimedia', 'zoom', 'slack', 'notion', 'figma',
+    'canva', 'shopify', 'wordpress', 'airbnb', 'uber', 'grab', 'anthropic',
+    'perplexity', 'deepseek', 'mistral', 'xiaomi', 'vivo', 'oppo', 'realme',
+    'oneplus', 'asus', 'lenovo', 'dell', 'hp', 'acer', 'msi', 'starbucks',
+    'walmart', 'alibaba', 'aliexpress', 'shopee', 'fedex', 'dhl', 'visa',
+    'mastercard', 'binance',
+  ]);
+
+  const SERVER_NAV_SUFFIXES = new Set([
+    'inc', 'ltd', 'limited', 'corp', 'corporation', 'llc', 'plc', 'pvt', 'co',
+    'group', 'motors', 'bank', 'pay', 'app', 'login', 'signin', 'signup',
+    'official', 'website', 'site', 'portal', 'shop', 'store', 'mall', 'bd',
+    'bangladesh', 'india', 'usa', 'uk', 'global', 'tech', 'technologies',
+    'systems', 'solutions', 'labs', 'studio', 'media', 'cloud', 'ai', 'mail',
+    'support', 'care', 'download', 'online', 'careers', 'jobs',
+  ]);
+
+  function serverLooksLikeUrlOrDomain(trimmed: string): boolean {
+    if (!trimmed) return true;
+    if (/^https?:\/\//i.test(trimmed) || /^www\./i.test(trimmed)) return true;
+    if (/^localhost(?::\d+)?(?:\/.*)?$/i.test(trimmed)) return true;
+    if (/^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:\/.*)?$/.test(trimmed)) return true;
+    const stripped = trimmed.replace(/[?!.,;:]+$/, '');
+    if (!/\s/.test(stripped)) {
+      if (stripped.includes('@')) return true;
+      if (stripped.includes('/') && /\.[a-z]{2,}/i.test(stripped)) return true;
+      if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(stripped)) return true;
+    }
+    return false;
+  }
+
+  function serverIsPureCompanyQuery(trimmed: string): boolean {
+    const clean = trimmed.replace(/[?؟!.,]+$/, '').trim();
+    if (!clean) return true;
+    const words = clean
+      .toLowerCase()
+      .split(/\s+/)
+      .map((w) => w.replace(/[^\p{L}\p{N}]/gu, ''))
+      .filter(Boolean);
+    if (words.length === 0) return false;
+    if (words.length === 1 && SERVER_KNOWN_COMPANIES.has(words[0])) return true;
+    if (
+      words.length <= 3 &&
+      words.some((w) => SERVER_KNOWN_COMPANIES.has(w)) &&
+      words.every((w) => SERVER_KNOWN_COMPANIES.has(w) || SERVER_NAV_SUFFIXES.has(w))
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function shouldAnswerAiQueryOnServer(rawQuery: string): boolean {
+    const trimmed = rawQuery.trim();
+    if (trimmed.length < 3 || trimmed.length > 500) return false;
+    if (serverLooksLikeUrlOrDomain(trimmed)) return false;
+    if (serverIsPureCompanyQuery(trimmed)) return false;
+
+    const mathExpr =
+      /^\s*[-+]?(?:\d+(?:\.\d+)?|\([^)]+\))(?:\s*(?:[+\-*/^%]|\bmod\b)\s*[-+]?(?:\d+(?:\.\d+)?|\([^)]+\)))+\s*\??\s*$/i;
+    const convertExpr =
+      /^\s*\d+(?:\.\d+)?\s*[a-z°$€£৳]+\s+(?:to|in|into)\s+[a-z°$€£৳]+\s*\??\s*$/i;
+    if (mathExpr.test(trimmed) || convertExpr.test(trimmed)) return true;
+
+    const words = trimmed.split(/\s+/).filter(Boolean);
+    const endsWithQ = /[?؟]$/.test(trimmed);
+
+    const bnQ =
+      /(?:^|[\s,।?!])(কী|কি|কেন|কিভাবে|কীভাবে|কখন|কোথায়|কোথায়|কবে|কে|কারা|কাদের|কোনটি|কোনটা|কত|কয়টি|কয়টা|কাকে|কিসের|ব্যাখ্যা|অর্থ|পার্থক্য|সমাধান|উপায়|উপায়|নিয়ম|নিয়ম|সংজ্ঞা|কারণ|সুবিধা|অসুবিধা|বলুন|বলো|জানাও|লিখুন|লেখো)(?:$|[\s,।?!])/u;
+    if (bnQ.test(trimmed)) return words.length >= 2 || endsWithQ;
+
+    const banglishQ =
+      /\b(kivabe|kibhabe|ki\s+vabe|ki\s+bhabe|keno|kothay|kothai|kokhon|kobe|koto|koyta|koyti|konta|konti|kon\s+ta|mane\s+ki|artho\s+ki|parthokko|somadhan|shomadhan|upay|niyom|bujhao|bujhiye|bolo|bolun|lekho|ki\s+hoy|ki\s+kore|keno\s+hoy|ke\s+baniyeche|ke\s+banayeche|kar\s+malik|malik\s+ke)\b/i;
+    const banglishTrail = /\b(ki|keno|kivabe|kibhabe|kothay|kokhon|koto)\??$/i;
+    if (banglishQ.test(trimmed) || (words.length >= 2 && banglishTrail.test(trimmed))) {
+      return true;
+    }
+
+    const enStart =
+      /^(what|whats|what's|why|how|when|where|who|who's|whom|whose|which|can|could|would|should|is|are|am|was|were|do|does|did|will|won't|explain|define|describe|compare|solve|calculate|compute|convert|translate|summarize|tell\s+me|teach\s+me|show\s+me|give\s+me|list|name\s+the|best\s+way\s+to|steps\s+to|how\s+to|why\s+do|why\s+does|why\s+is|why\s+are|what\s+is|what\s+are|difference\s+between|pros\s+and\s+cons|advantages\s+of|disadvantages\s+of|meaning\s+of|fix|debug|write)\b/i;
+    const enInline =
+      /\b(what\s+is|what\s+are|what\s+does|why\s+is|why\s+are|why\s+do|why\s+does|how\s+to|how\s+do|how\s+does|how\s+can|how\s+much|how\s+many|how\s+long|how\s+old|how\s+far|difference\s+between|compared\s+to|versus|vs\.?|meaning\s+of|definition\s+of|pros\s+and\s+cons|step\s+by\s+step|cause\s+of|causes\s+of|symptoms\s+of|benefits\s+of|formula\s+for|example\s+of|examples\s+of)\b/i;
+    if ((enStart.test(trimmed) || enInline.test(trimmed)) && words.length >= 2) {
+      return true;
+    }
+
+    if (endsWithQ && words.length >= 2) {
+      const noQ = trimmed.replace(/[?؟]+$/, '').trim();
+      if (!serverLooksLikeUrlOrDomain(noQ) && !serverIsPureCompanyQuery(noQ)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  function extractCompactSearchTopic(rawQuery: string): string {
+    const cleaned = rawQuery
+      .replace(/[?؟!.,]+/g, ' ')
+      .replace(
+        /^(what\s+is|what\s+are|why\s+is|why\s+are|why\s+do|why\s+does|how\s+to|how\s+do|how\s+does|how\s+can|who\s+is|who\s+was|who\s+founded|who\s+made|when\s+did|when\s+was|where\s+is|explain|define)\b/i,
+        ' '
+      )
+      .replace(
+        /\b(kivabe|kibhabe|keno|kothay|kokhon|kobe|koto|mane|sikbo|banabo|korbo|er|ki|hoy|kore|malik|ke)\b/gi,
+        ' '
+      )
+      .replace(
+        /(?:^|\s)(কী|কি|কেন|কিভাবে|কীভাবে|কখন|কোথায়|কোথায়|কবে|কে|কারা|কত|ব্যাখ্যা|অর্থ|বলো|বলুন)(?=$|\s)/gu,
+        ' '
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+    return cleaned.length >= 2 ? cleaned : rawQuery.replace(/[?؟]+/g, '').trim();
+  }
+
+  function stripCompactHtmlToText(html: string, maxChars = 360): string {
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+    const title = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim() : '';
+    const bodyClean = html
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#039;|&apos;/gi, "'")
+      .replace(/\s+/g, ' ')
+      .trim();
+    const combined = title && !bodyClean.startsWith(title) ? `${title}: ${bodyClean}` : bodyClean;
+    return combined.slice(0, maxChars).trim();
+  }
+
+  async function readResponseUpToBytes(
+    resp: globalThis.Response,
+    maxBytes: number
+  ): Promise<string> {
+    if (!resp.body) {
+      return (await resp.text()).slice(0, maxBytes);
+    }
+    const reader = resp.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (total < maxBytes) {
+        const { done, value } = await reader.read();
+        if (done || !value) break;
+        const remaining = maxBytes - total;
+        const slice = value.length > remaining ? value.subarray(0, remaining) : value;
+        chunks.push(slice);
+        total += slice.length;
+        if (total >= maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          break;
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  }
+
+  interface WebEvidenceItem {
+    title: string;
+    url: string;
+    domain: string;
+    snippet: string;
+  }
+
+  async function gatherCompactWebEvidence(
+    rawQuery: string
+  ): Promise<WebEvidenceItem[]> {
+    const cleanFull = rawQuery.replace(/[?؟]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const topic = extractCompactSearchTopic(rawQuery);
+    const evidence: WebEvidenceItem[] = [];
+    const seenHosts = new Set<string>();
+    const seenUrls = new Set<string>();
+
+    const addEvidence = (item: WebEvidenceItem) => {
+      const cleanSnippet = item.snippet.replace(/\s+/g, ' ').trim();
+      const normUrl = item.url.replace(/\/$/, '').toLowerCase();
+      if (!cleanSnippet || seenUrls.has(normUrl) || seenHosts.has(item.domain)) return;
+      if (evidence.length >= 3) return;
+      seenUrls.add(normUrl);
+      seenHosts.add(item.domain);
+      evidence.push({
+        title: item.title.slice(0, 80),
+        url: item.url,
+        domain: item.domain,
+        snippet: cleanSnippet.slice(0, 340),
+      });
+    };
+
+    const topicTokens = topic
+      .toLowerCase()
+      .split(/\s+/)
+      .map((t) => t.replace(/[^\p{L}\p{N}]/gu, ''))
+      .filter((t) => t.length >= 2)
+      .slice(0, 6);
+
+    // 1. Check Matore public indexed custom/.con sites (0 external network cost)
+    if (topicTokens.length > 0) {
+      const matchedSites = store.customSites
+        .filter((s) => s.visibility === 'public')
+        .map((s) => {
+          const haystack = `${s.normalizedDomain} ${s.displayName} ${s.description} ${s.keywords.join(' ')}`.toLowerCase();
+          const hits = topicTokens.filter((tok) => haystack.includes(tok)).length;
+          return { site: s, hits };
+        })
+        .filter((x) => x.hits > 0)
+        .sort((a, b) => b.hits - a.hits)
+        .slice(0, 2);
+
+      for (const { site } of matchedSites) {
+        let snippet = site.description;
+        const { resolvedDomain, files } = resolveDomainFilesWithFallback(site.normalizedDomain, site.ownerId);
+        const htmlEntry = findEntryHtmlFile(files);
+        if (htmlEntry) {
+          const loc = resolveConfinedSiteFile(htmlEntry.ownerId, resolvedDomain, htmlEntry.path);
+          if (loc && fs.existsSync(loc.filePath)) {
+            const rawHtml = fs.readFileSync(loc.filePath, 'utf8').slice(0, 12000);
+            const extracted = stripCompactHtmlToText(rawHtml, 300);
+            if (extracted) snippet = `${site.description} ${extracted}`;
+          }
+        }
+        addEvidence({
+          title: site.displayName,
+          url: site.isConDomain ? `/hosted/${site.normalizedDomain}/` : site.url,
+          domain: site.normalizedDomain,
+          snippet,
+        });
+      }
+    }
+
+    // 2. Query compact JSON APIs across distinct websites with strict timeout
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3200);
+    const hasBengali = /[\u0980-\u09FF]/.test(rawQuery);
+    const extraCandidateUrls: Array<{ url: string; title: string }> = [];
+
+    try {
+      const ddgPromise = fetch(
+        `https://api.duckduckgo.com/?q=${encodeURIComponent(topic)}&format=json&no_html=1&skip_disambig=1`,
+        { signal: controller.signal }
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+
+      const enWikiPromise = fetch(
+        `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+          cleanFull
+        )}&gsrlimit=1&prop=extracts|info&inprop=url&exintro=1&explaintext=1&exchars=320&format=json&origin=*`,
+        { signal: controller.signal }
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+
+      const simpleWikiPromise = !hasBengali
+        ? fetch(
+            `https://simple.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+              cleanFull
+            )}&gsrlimit=1&prop=extracts|info&inprop=url&exintro=1&explaintext=1&exchars=280&format=json&origin=*`,
+            { signal: controller.signal }
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null);
+
+      const bnWikiPromise = hasBengali
+        ? fetch(
+            `https://bn.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+              cleanFull
+            )}&gsrlimit=1&prop=extracts|info&inprop=url&exintro=1&explaintext=1&exchars=320&format=json&origin=*`,
+            { signal: controller.signal }
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null);
+
+      const hnPromise = !hasBengali
+        ? fetch(
+            `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(
+              cleanFull
+            )}&tags=story&hitsPerPage=3`,
+            { signal: controller.signal }
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null);
+
+      const [ddg, enWiki, simpleWiki, bnWiki, hn] = await Promise.all([
+        ddgPromise,
+        enWikiPromise,
+        simpleWikiPromise,
+        bnWikiPromise,
+        hnPromise,
+      ]);
+
+      if (ddg && typeof ddg === 'object') {
+        const d = ddg as {
+          Heading?: string;
+          AbstractText?: string;
+          AbstractURL?: string;
+          AbstractSource?: string;
+          Results?: Array<{ FirstURL?: string; Text?: string }>;
+          RelatedTopics?: Array<{ FirstURL?: string; Text?: string }>;
+        };
+        if (d.AbstractURL && d.AbstractText) {
+          try {
+            const u = new URL(d.AbstractURL);
+            addEvidence({
+              title: d.Heading || d.AbstractSource || u.hostname.replace(/^www\./, ''),
+              url: d.AbstractURL,
+              domain: u.hostname.replace(/^www\./, ''),
+              snippet: d.AbstractText,
+            });
+          } catch {
+            // Skip invalid URL
+          }
+        }
+        for (const r of d.Results || []) {
+          if (r.FirstURL && /^https?:\/\//i.test(r.FirstURL)) {
+            extraCandidateUrls.push({
+              url: r.FirstURL,
+              title: (r.Text || '').split(' - ')[0] || r.FirstURL,
+            });
+          }
+        }
+        for (const t of (d.RelatedTopics || []).slice(0, 2)) {
+          if (t.FirstURL && t.Text && /^https?:\/\//i.test(t.FirstURL)) {
+            try {
+              const u = new URL(t.FirstURL);
+              if (!u.hostname.includes('duckduckgo.com')) {
+                addEvidence({
+                  title: t.Text.split(' - ')[0] || u.hostname.replace(/^www\./, ''),
+                  url: t.FirstURL,
+                  domain: u.hostname.replace(/^www\./, ''),
+                  snippet: t.Text,
+                });
+              }
+            } catch {
+              // Skip invalid URL
+            }
+          }
+        }
+      }
+
+      if (hn && typeof hn === 'object') {
+        const hits = (hn as { hits?: Array<{ title?: string; url?: string; points?: number }> }).hits || [];
+        for (const h of hits) {
+          if (!h.url || !/^https?:\/\//i.test(h.url) || (h.points || 0) < 3) continue;
+          const titleLower = String(h.title || '').toLowerCase();
+          const hasOverlap =
+            topicTokens.length === 0 || topicTokens.some((tok) => titleLower.includes(tok));
+          if (hasOverlap) {
+            extraCandidateUrls.push({
+              url: h.url,
+              title: String(h.title || '').trim(),
+            });
+          }
+        }
+      }
+
+      const ingestWikiPages = (wikiResp: unknown, fallbackHost: string) => {
+        const pagesObj = (
+          wikiResp as {
+            query?: {
+              pages?: Record<
+                string,
+                { title?: string; fullurl?: string; extract?: string }
+              >;
+            };
+          } | null
+        )?.query?.pages;
+        if (!pagesObj) return;
+        for (const p of Object.values(pagesObj)) {
+          if (!p.extract || !p.title) continue;
+          const url =
+            p.fullurl ||
+            `https://${fallbackHost}/wiki/${encodeURIComponent(p.title.replace(/\s+/g, '_'))}`;
+          addEvidence({
+            title: `${p.title} — Wikipedia`,
+            url,
+            domain: fallbackHost,
+            snippet: p.extract,
+          });
+        }
+      };
+
+      if (hasBengali) ingestWikiPages(bnWiki, 'bn.wikipedia.org');
+      ingestWikiPages(enWiki, 'en.wikipedia.org');
+
+      // 3. Data-saving peek (<= 24 KB) on up to 2 external non-Wiki websites for multi-site diversity
+      if (evidence.length < 3 && extraCandidateUrls.length > 0) {
+        const fetchPromises = extraCandidateUrls.slice(0, 3).map(async (cand) => {
+          try {
+            const validated = await assertPublicHttpTarget(cand.url);
+            const domain = validated.hostname.replace(/^www\./, '');
+            if (seenHosts.has(domain)) return null;
+            const pageResp = await fetch(validated.toString(), {
+              method: 'GET',
+              redirect: 'follow',
+              signal: controller.signal,
+              headers: {
+                'User-Agent': 'MatoreSearchBot/1.0 (+compact-snippet)',
+                Accept: 'text/html,text/plain;q=0.9',
+              },
+            });
+            const ct = (pageResp.headers.get('content-type') || '').toLowerCase();
+            if (!pageResp.ok || (!ct.includes('text/html') && !ct.includes('text/plain'))) {
+              return null;
+            }
+            const partialHtml = await readResponseUpToBytes(pageResp, 24 * 1024);
+            const snippet = stripCompactHtmlToText(partialHtml, 320);
+            if (snippet.length < 45) return null;
+            return {
+              title: cand.title || domain,
+              url: validated.toString(),
+              domain,
+              snippet,
+            } satisfies WebEvidenceItem;
+          } catch {
+            return null;
+          }
+        });
+        const settled = await Promise.all(fetchPromises);
+        for (const item of settled) {
+          if (item && evidence.length < 3) {
+            addEvidence(item);
+          }
+        }
+      }
+
+      if (evidence.length < 2 && simpleWiki) {
+        ingestWikiPages(simpleWiki, 'simple.wikipedia.org');
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+
+    return evidence.slice(0, 3);
+  }
+
+  app.post('/api/ai-search', async (req: Request, res: Response) => {
+    const rawQuery = String(req.body?.query || '').trim();
+    if (!rawQuery || rawQuery.length > 500) {
+      res.status(400).json({ error: 'Invalid search query.' });
+      return;
+    }
+
+    // Gate 1: Skip URLs, domains, emails, and company/brand names with 0 API/data usage
+    if (!shouldAnswerAiQueryOnServer(rawQuery)) {
+      res.json({
+        skipped: true,
+        reason: 'non_question',
+        lines: [],
+        sources: [],
+        cached: false,
+      });
+      return;
+    }
+
+    const cacheKey = `v2:${rawQuery.toLowerCase().replace(/\s+/g, ' ')}`;
+    const cached = aiSearchCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({
+        skipped: cached.skipped,
+        lines: cached.lines,
+        sources: cached.sources,
+        cached: true,
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini AI key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const webSources = await gatherCompactWebEvidence(rawQuery);
+    const evidenceBlock =
+      webSources.length > 0
+        ? webSources
+            .map((s, idx) => `[${idx + 1}] (${s.domain}) ${s.title}: ${s.snippet}`)
+            .join('\n')
+        : 'No external snippets matched; answer concisely from verified general knowledge.';
+
+    const promptContent = `Question: ${rawQuery}\n\nWebsite Snippets:\n${evidenceBlock}`;
+
+    const callModel = async () =>
+      ai.models.generateContent({
+        model: 'gemini-3.5-flash-lite',
+        contents: promptContent,
+        config: {
+          systemInstruction: [
+            'You are Matore Search Data-Saving AI.',
+            'First check if the user Question is a URL, domain, email, or standalone company/brand/navigational name with no question.',
+            'If it is NOT an actual question, set isAnswerableQuestion=false and lines=[].',
+            'Otherwise set isAnswerableQuestion=true, read the Website Snippets carefully, and synthesize an accurate answer in the EXACT language/script of the user Question (Bengali if Bengali, Banglish if Banglish, English if English).',
+            'CRITICAL DATA-SAVING FORMAT: Return EXACTLY 3 very short, plain sentences in `lines` (3 strings, about 8-16 words each, <= 50 words total across all 3 lines). No bullet symbols, no numbering, no markdown.',
+          ].join(' '),
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              isAnswerableQuestion: {
+                type: Type.BOOLEAN,
+                description:
+                  'True only when the query asks a question, explanation, comparison, calculation, or how-to; false for URLs or company/brand names.',
+              },
+              lines: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description:
+                  'Exactly 3 short, direct lines (8-16 words per line) answering the question using the searched website snippets.',
+              },
+            },
+            required: ['isAnswerableQuestion', 'lines'],
+          },
+        },
+      });
+
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const response = await callModel();
+        const rawText = (response.text || '').trim();
+        if (!rawText) {
+          throw new Error('Empty AI response.');
+        }
+
+        const parsed = JSON.parse(rawText) as {
+          isAnswerableQuestion?: boolean;
+          lines?: unknown[];
+        };
+
+        const isQuestion = Boolean(parsed.isAnswerableQuestion);
+        const lines =
+          isQuestion && Array.isArray(parsed.lines)
+            ? parsed.lines
+                .map((l) =>
+                  String(l || '')
+                    .replace(/^\s*(?:[-*•]+|\d+[.)])\s*/, '')
+                    .trim()
+                )
+                .filter(Boolean)
+                .slice(0, 3)
+            : [];
+
+        const publicSources: AiSearchSource[] =
+          isQuestion && lines.length > 0
+            ? webSources.map(({ title, url, domain }) => ({ title, url, domain }))
+            : [];
+
+        const result: CachedAiSearchResult = {
+          skipped: !isQuestion || lines.length === 0,
+          lines,
+          sources: publicSources,
+          expiresAt: Date.now() + 30 * 60 * 1000,
+        };
+
+        if (aiSearchCache.size >= 250) {
+          const oldest = aiSearchCache.keys().next().value;
+          if (oldest) aiSearchCache.delete(oldest);
+        }
+        aiSearchCache.set(cacheKey, result);
+
+        res.json({
+          skipped: result.skipped,
+          lines: result.lines,
+          sources: result.sources,
+          cached: false,
+        });
+        return;
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isTransient =
+          /429|503|500|timeout|network|UNAVAILABLE|RESOURCE_EXHAUSTED|fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket|SyntaxError|Empty AI response/i.test(
+            msg
+          );
+        if (attempt < 2 && isTransient) {
+          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+          continue;
+        }
+        break;
+      }
+    }
+
+    const errMsg = lastErr instanceof Error ? lastErr.message : String(lastErr || 'AI lookup failed.');
+    console.error('/api/ai-search failed:', errMsg);
+    if (/API_KEY_INVALID|PERMISSION_DENIED|403|401/i.test(errMsg)) {
+      res.status(403).json({
+        error: 'Gemini API key permission issue. Please verify GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+    if (/429|RESOURCE_EXHAUSTED/i.test(errMsg)) {
+      res.status(429).json({
+        error: 'AI quota temporarily busy. Try again in a moment.',
+      });
+      return;
+    }
+    res.status(500).json({ error: 'Unable to generate AI answer right now.' });
   });
 
   if (!IS_PROD) {
