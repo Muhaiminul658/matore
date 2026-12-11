@@ -16,6 +16,7 @@ import {
   ArrowLeft,
   Check,
   Edit3,
+  ExternalLink,
   FolderOpen,
   Globe,
   LogOut,
@@ -23,7 +24,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import { BLUEPRINT_LIMITS } from '../config/searchConfig';
+import { BLUEPRINT_LIMITS, firebaseConfig } from '../config/searchConfig';
 import { useFirebase } from '../context/FirebaseContext';
 import { useMatoreAccount } from '../context/MatoreAccountContext';
 import type { IndexedSiteRecord } from '../data/starterSites';
@@ -66,6 +67,7 @@ export const WebmasterConsole: React.FC<WebmasterConsoleProps> = ({
   const [loadingSites, setLoadingSites] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authDomainBlocked, setAuthDomainBlocked] = useState(false);
 
   // Form state
   const [editingSite, setEditingSite] = useState<IndexedSiteRecord | null>(null);
@@ -89,6 +91,8 @@ export const WebmasterConsole: React.FC<WebmasterConsoleProps> = ({
     setFileManagerSite(null);
     setConfirmDeleteId(null);
     setLastSavedSite(null);
+    setAuthError(null);
+    setAuthDomainBlocked(false);
   }, [user?.uid, matoreAccount?.id]);
 
   const syncGoogleDomainClaim = useCallback(
@@ -275,6 +279,7 @@ export const WebmasterConsole: React.FC<WebmasterConsoleProps> = ({
 
   const handleSignIn = async () => {
     setAuthError(null);
+    setAuthDomainBlocked(false);
     setAuthLoading(true);
     try {
       await signIn();
@@ -282,8 +287,9 @@ export const WebmasterConsole: React.FC<WebmasterConsoleProps> = ({
       if (isUnauthorizedDomainError(error)) {
         const host =
           typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthDomainBlocked(true);
         setAuthError(
-          `Google Sign-In is blocked because "${host}" is not yet in Firebase Authorized Domains. Sign in or create a Matore Account (@mtail) below to manage your .con sites right now.`
+          `Google Sign-In requires "${host}" in Firebase Console → Authentication → Settings → Authorized domains. Use your Matore Account (@mtail.com / @mtail.con) to continue right away without Google.`
         );
         return;
       }
@@ -661,9 +667,29 @@ export const WebmasterConsole: React.FC<WebmasterConsoleProps> = ({
             {authError && (
               <div
                 role="alert"
-                className="text-xs sm:text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl px-3.5 py-2.5 leading-relaxed"
+                className="text-xs sm:text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl px-3.5 py-2.5 space-y-2 leading-relaxed"
               >
-                {authError}
+                <p>{authError}</p>
+                {authDomainBlocked && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenAuthModal('signup')}
+                      className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                    >
+                      Create Matore Account (@mtail.com / @mtail.con) →
+                    </button>
+                    <a
+                      href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-blue-600 dark:hover:text-blue-400 hover:underline"
+                    >
+                      <span>Open Firebase Authorized Domains</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                )}
               </div>
             )}
 

@@ -3,16 +3,46 @@
   <head>
     <script>
       (function () {
-        function isExtensionError(source) {
-          return typeof source === 'string' && (
-            source.indexOf('chrome-extension://') === 0 ||
-            source.indexOf('moz-extension://') === 0
+        // Guard against browser extensions assigning window.fetch when an environment defines fetch as getter-only
+        try {
+          var targetProto = typeof Window !== 'undefined' && Window.prototype ? Window.prototype : null;
+          var ownDesc = Object.getOwnPropertyDescriptor(window, 'fetch');
+          var protoDesc = targetProto ? Object.getOwnPropertyDescriptor(targetProto, 'fetch') : null;
+          var activeDesc = ownDesc || protoDesc;
+          if (activeDesc && activeDesc.get && !activeDesc.set && (!ownDesc || ownDesc.configurable)) {
+            var baseGetter = activeDesc.get;
+            var overrideFetch = null;
+            Object.defineProperty(window, 'fetch', {
+              configurable: true,
+              enumerable: activeDesc.enumerable !== false,
+              get: function () {
+                return overrideFetch || baseGetter.call(window);
+              },
+              set: function (nextFetch) {
+                if (typeof nextFetch === 'function') {
+                  overrideFetch = nextFetch;
+                }
+              }
+            });
+          }
+        } catch (_) {}
+
+        function hasExtensionOrigin(text) {
+          return typeof text === 'string' && (
+            text.indexOf('chrome-extension://') !== -1 ||
+            text.indexOf('moz-extension://') !== -1 ||
+            text.indexOf('safari-extension://') !== -1
           );
         }
         window.addEventListener(
           'error',
           function (event) {
-            if (isExtensionError(event.filename)) {
+            var stack = event && event.error && typeof event.error.stack === 'string' ? event.error.stack : '';
+            if (
+              hasExtensionOrigin(event && event.filename) ||
+              hasExtensionOrigin(stack) ||
+              hasExtensionOrigin(event && event.message)
+            ) {
               event.preventDefault();
               event.stopImmediatePropagation();
             }
@@ -22,8 +52,9 @@
         window.addEventListener(
           'unhandledrejection',
           function (event) {
-            var stack = event.reason && typeof event.reason.stack === 'string' ? event.reason.stack : '';
-            if (stack.indexOf('chrome-extension://') !== -1 || stack.indexOf('moz-extension://') !== -1) {
+            var stack = event && event.reason && typeof event.reason.stack === 'string' ? event.reason.stack : '';
+            var msg = event && event.reason && typeof event.reason.message === 'string' ? event.reason.message : '';
+            if (hasExtensionOrigin(stack) || hasExtensionOrigin(msg)) {
               event.preventDefault();
               event.stopImmediatePropagation();
             }

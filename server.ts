@@ -3265,7 +3265,7 @@ async function startServer() {
       process.env.APP_URL || `${req.protocol}://${req.get('host') || 'localhost:3000'}`
     )};
     if (_origFetch) {
-      window.fetch = function(input, init) {
+      var __matoreWrappedFetch = function(input, init) {
         var reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
         var method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
         return _origFetch(input, init).catch(function(err) {
@@ -3280,6 +3280,17 @@ async function startServer() {
           throw err;
         });
       };
+      try {
+        window.fetch = __matoreWrappedFetch;
+      } catch(_) {
+        try {
+          Object.defineProperty(window, 'fetch', {
+            configurable: true,
+            writable: true,
+            value: __matoreWrappedFetch
+          });
+        } catch(__) {}
+      }
     }
   } catch(_) {}
 

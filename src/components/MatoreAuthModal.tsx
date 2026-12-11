@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  ExternalLink,
   Eye,
   EyeOff,
   Phone,
@@ -9,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { firebaseConfig } from '../config/searchConfig';
 import { useFirebase } from '../context/FirebaseContext';
 import {
   useMatoreAccount,
@@ -550,87 +552,116 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
                 </p>
               </div>
 
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => void handleGoogleContinue()}
-                className="w-full h-11 px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] hover:bg-zinc-50 dark:hover:bg-zinc-900 text-sm font-medium text-zinc-800 dark:text-zinc-100 flex items-center justify-center gap-2.5 transition-colors"
-              >
-                <GoogleColorLogo />
-                <span>Continue with Google</span>
-              </button>
+              {(() => {
+                const externalHost = isLikelyExternalHost();
+                const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
 
-              <div className="relative flex items-center">
-                <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
-                <span className="mx-3 text-xs text-zinc-400">or with Mtail</span>
-                <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
-              </div>
-
-              <form
-                onSubmit={(e) => void handleMatoreLogin(e)}
-                className="space-y-3.5"
-              >
-                <div className="space-y-1">
-                  <label
-                    htmlFor="mtail-login-email"
-                    className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                const googleButton = (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handleGoogleContinue()}
+                    className="w-full h-11 px-4 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] hover:bg-zinc-50 dark:hover:bg-zinc-900 text-sm font-medium text-zinc-800 dark:text-zinc-100 flex items-center justify-center gap-2.5 transition-colors"
                   >
-                    Matore Email
-                  </label>
-                  <input
-                    id="mtail-login-email"
-                    type="text"
-                    required
-                    value={loginEmail}
-                    onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="name@mtail.com or name@mtail.con"
-                    className="w-full h-11 px-3.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-                  />
-                </div>
+                    <GoogleColorLogo />
+                    <span>Continue with Google</span>
+                  </button>
+                );
 
-                <div className="space-y-1">
-                  <label
-                    htmlFor="mtail-login-pass"
-                    className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                const mtailForm = (
+                  <form
+                    onSubmit={(e) => void handleMatoreLogin(e)}
+                    className="space-y-3.5"
                   >
-                    Password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="mtail-login-pass"
-                      type={showLoginPassword ? 'text' : 'password'}
-                      required
-                      value={loginPassword}
-                      onChange={(e) => setLoginPassword(e.target.value)}
-                      placeholder="Enter your password"
-                      className="w-full h-11 pl-3.5 pr-10 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowLoginPassword((p) => !p)}
-                      aria-label={
-                        showLoginPassword ? 'Hide password' : 'Show password'
-                      }
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 p-1"
-                    >
-                      {showLoginPassword ? (
-                        <EyeOff className="w-4 h-4" />
-                      ) : (
-                        <Eye className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                </div>
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="mtail-login-email"
+                        className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                      >
+                        Matore Email
+                      </label>
+                      <input
+                        id="mtail-login-email"
+                        type="text"
+                        required
+                        value={loginEmail}
+                        onChange={(e) => setLoginEmail(e.target.value)}
+                        placeholder="name@mtail.com or name@mtail.con"
+                        className="w-full h-11 px-3.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                      />
+                    </div>
 
-                {error && (
-                  <div
-                    className="rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 px-3 py-2.5 space-y-2"
-                    role="alert"
-                  >
-                    <p className="text-xs text-red-700 dark:text-red-300 leading-relaxed">
-                      {error}
-                    </p>
-                    {googleDomainBlocked && (
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="mtail-login-pass"
+                        className="text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                      >
+                        Password
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="mtail-login-pass"
+                          type={showLoginPassword ? 'text' : 'password'}
+                          required
+                          value={loginPassword}
+                          onChange={(e) => setLoginPassword(e.target.value)}
+                          placeholder="Enter your password"
+                          className="w-full h-11 pl-3.5 pr-10 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-[#0B0D11] text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowLoginPassword((p) => !p)}
+                          aria-label={
+                            showLoginPassword ? 'Hide password' : 'Show password'
+                          }
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 p-1"
+                        >
+                          {showLoginPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {error && (
+                      <div
+                        className="rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 px-3 py-2.5 space-y-2"
+                        role="alert"
+                      >
+                        <p className="text-xs text-red-700 dark:text-red-300 leading-relaxed">
+                          {error}
+                        </p>
+                        {googleDomainBlocked && (
+                          <div className="flex flex-col items-start gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setError(null);
+                                setGoogleDomainBlocked(false);
+                                setStep(1);
+                                setMode('signup');
+                              }}
+                              className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline text-left"
+                            >
+                              Create a Matore Account (@mtail.com / @mtail.con) instead →
+                            </button>
+                            <a
+                              href={firebaseAuthSettingsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-blue-600 dark:hover:text-blue-400 hover:underline"
+                            >
+                              <span>Open Firebase Authorized Domains</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between pt-2">
                       <button
                         type="button"
                         onClick={() => {
@@ -639,36 +670,44 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
                           setStep(1);
                           setMode('signup');
                         }}
-                        className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                        className="text-sm font-medium text-blue-600 dark:text-blue-400 hover:underline"
                       >
-                        Create a Matore Account (@mtail.com / @mtail.con) instead →
+                        Create Matore Account
                       </button>
-                    )}
-                  </div>
-                )}
 
-                <div className="flex items-center justify-between pt-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError(null);
-                      setStep(1);
-                      setMode('signup');
-                    }}
-                    className="text-sm font-medium text-blue-600 dark:text-blue-400 hover:underline"
-                  >
-                    Create Matore Account
-                  </button>
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors disabled:opacity-60"
+                      >
+                        {loading ? 'Signing in...' : 'Sign in'}
+                      </button>
+                    </div>
+                  </form>
+                );
 
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors disabled:opacity-60"
-                  >
-                    {loading ? 'Signing in...' : 'Sign in'}
-                  </button>
-                </div>
-              </form>
+                return externalHost ? (
+                  <>
+                    {mtailForm}
+                    <div className="relative flex items-center">
+                      <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
+                      <span className="mx-3 text-xs text-zinc-400">or with Google</span>
+                      <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
+                    </div>
+                    {googleButton}
+                  </>
+                ) : (
+                  <>
+                    {googleButton}
+                    <div className="relative flex items-center">
+                      <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
+                      <span className="mx-3 text-xs text-zinc-400">or with Mtail</span>
+                      <div className="flex-grow border-t border-zinc-200 dark:border-zinc-800" />
+                    </div>
+                    {mtailForm}
+                  </>
+                );
+              })()}
             </div>
           ) : (
             /* GOOGLE-STYLE MULTI-STEP SIGN UP */
