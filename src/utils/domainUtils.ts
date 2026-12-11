@@ -266,3 +266,44 @@ export function detectDirectWebInput(rawInput: string): ParsedSiteUrl | null {
   return parsed;
 }
 
+/**
+ * Extracts the real hostname from either a regular URL (https://aurora.con)
+ * or an internal Matore hosted route (/hosted/aurora.con/).
+ */
+export function extractDomainFromResultUrl(
+  rawUrl: string,
+  fallbackDomain?: string
+): string {
+  const trimmed = (rawUrl || '').trim();
+  const hostedMatch = /(?:^|\/)hosted\/([^/?#]+)/i.exec(trimmed);
+  if (hostedMatch?.[1]) {
+    try {
+      return decodeURIComponent(hostedMatch[1]).toLowerCase();
+    } catch {
+      return hostedMatch[1].toLowerCase();
+    }
+  }
+
+  if (trimmed) {
+    try {
+      const candidate = /^https?:\/\//i.test(trimmed)
+        ? trimmed
+        : `https://${trimmed.replace(/^\/+/, '')}`;
+      const host = new URL(candidate).hostname.toLowerCase();
+      if (host && host !== 'hosted') {
+        return host;
+      }
+    } catch {
+      // Fall through to fallback
+    }
+  }
+
+  if (fallbackDomain) {
+    const firstPart = fallbackDomain.split('›')[0].trim().toLowerCase();
+    return firstPart.replace(/^https?:\/\//i, '').split('/')[0];
+  }
+
+  return '';
+}
+
+

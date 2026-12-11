@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Mail, Moon, Sun } from 'lucide-react';
+import { AnimatedMatoreLogo } from './components/AnimatedMatoreLogo';
 import { AppLauncherMenu } from './components/AppLauncherMenu';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ImageResultsGrid } from './components/ImageResultsGrid';
@@ -151,10 +152,19 @@ function MatoreSearchApp() {
           );
           if (reqId !== requestSeqRef.current) return;
           if (directResolution?.action === 'navigate') {
+            let opened: Window | null = null;
             try {
-              window.open(directResolution.url, '_blank', 'noopener,noreferrer');
+              opened = window.open(
+                directResolution.url,
+                '_blank',
+                'noopener,noreferrer'
+              );
             } catch {
-              // Ignore popup restrictions
+              opened = null;
+            }
+            if (!opened && directResolution.url.startsWith('/hosted/')) {
+              window.location.assign(directResolution.url);
+              return;
             }
           }
           if (directResolution?.action === 'open_modal') {
@@ -443,9 +453,7 @@ function MatoreSearchApp() {
 
               <main className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 pb-20">
                 <div className="w-full max-w-[640px] flex flex-col items-center">
-                  <h1 className="font-display text-5xl sm:text-6xl font-bold tracking-[-0.04em] text-zinc-900 dark:text-zinc-50 select-none mb-8">
-                    Matore<span className="text-blue-600 dark:text-blue-400">.</span>
-                  </h1>
+                  <AnimatedMatoreLogo />
 
                   <SearchBar
                     value={inputValue}
@@ -552,9 +560,13 @@ function MatoreSearchApp() {
                       type="button"
                       onClick={navigateHome}
                       aria-label="Return to Matore Search home"
-                      className="font-display text-2xl font-bold tracking-[-0.04em] text-zinc-900 dark:text-zinc-50 shrink-0 whitespace-nowrap"
+                      className="font-display text-2xl font-bold tracking-[-0.04em] text-zinc-900 dark:text-zinc-50 shrink-0 whitespace-nowrap inline-flex items-baseline"
                     >
-                      Matore<span className="text-blue-600 dark:text-blue-400">.</span>
+                      <span>Matore</span>
+                      <span
+                        aria-hidden="true"
+                        className="inline-block w-2 h-2 ml-0.5 rounded-[1.5px] bg-blue-600 dark:bg-blue-400"
+                      />
                     </button>
 
                     <div className="flex-1 max-w-[640px]">

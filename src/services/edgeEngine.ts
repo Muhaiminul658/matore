@@ -7,7 +7,6 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import { db } from './firebase';
-import { handleFirestoreError, OperationType } from './firestoreErrors';
 import { STARTER_SITES, type IndexedSiteRecord } from '../data/starterSites';
 
 const DB_NAME = 'matore_edge_db';
@@ -147,6 +146,13 @@ class LocalEdgeEngine {
     await this.init();
     const path = 'sites';
 
+    const nextMap = new Map<string, IndexedSiteRecord>();
+    for (const starter of STARTER_SITES) {
+      nextMap.set(starter.normalizedDomain, starter);
+    }
+
+    let syncedCount = 0;
+
     try {
       const q = query(
         collection(db, path),
@@ -155,12 +161,6 @@ class LocalEdgeEngine {
       );
       const snapshot = await getDocs(q);
 
-      const nextMap = new Map<string, IndexedSiteRecord>();
-      for (const starter of STARTER_SITES) {
-        nextMap.set(starter.normalizedDomain, starter);
-      }
-
-      const firestoreRecords: IndexedSiteRecord[] = [];
       snapshot.forEach((docSnap) => {
         const data = docSnap.data();
         const updatedAt = data.updatedAt as Timestamp | undefined;
@@ -183,59 +183,60 @@ class LocalEdgeEngine {
         };
         if (record.normalizedDomain) {
           nextMap.set(record.normalizedDomain, record);
-          firestoreRecords.push(record);
+          syncedCount += 1;
         }
       });
+    } catch (error) {
+      console.warn('Firestore public index sync skipped:', error);
+    }
 
-      try {
-        const res = await fetch('/api/custom-sites');
-        if (res.ok) {
-          const data = (await res.json()) as { sites?: IndexedSiteRecord[] };
-          for (const srvSite of data.sites || []) {
-            if (srvSite && srvSite.normalizedDomain && srvSite.visibility === 'public') {
-              nextMap.set(srvSite.normalizedDomain.toLowerCase(), {
-                ...srvSite,
-                normalizedDomain: srvSite.normalizedDomain.toLowerCase(),
-                isStarter: false,
-              });
-            }
+    try {
+      const res = await fetch('/api/custom-sites');
+      if (res.ok) {
+        const data = (await res.json()) as { sites?: IndexedSiteRecord[] };
+        for (const srvSite of data.sites || []) {
+          if (srvSite && srvSite.normalizedDomain && srvSite.visibility === 'public') {
+            nextMap.set(srvSite.normalizedDomain.toLowerCase(), {
+              ...srvSite,
+              normalizedDomain: srvSite.normalizedDomain.toLowerCase(),
+              isStarter: false,
+            });
+            syncedCount += 1;
           }
         }
-      } catch {
-        // Ignore if local API unavailable
       }
-
-      this.memorySites = nextMap;
-
-      // Replace IndexedDB sites store with synced snapshot + starter sites
-      const idb = await this.openDb();
-      if (idb) {
-        await new Promise<void>((resolve) => {
-          try {
-            const tx = idb.transaction(SITES_STORE, 'readwrite');
-            const store = tx.objectStore(SITES_STORE);
-            store.clear();
-            for (const site of nextMap.values()) {
-              store.put(site);
-            }
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => resolve();
-          } catch {
-            resolve();
-          }
-        });
-      }
-
-      try {
-        localStorage.setItem(LAST_SYNC_STORAGE_KEY, String(Date.now()));
-      } catch {
-        // Ignore storage errors
-      }
-
-      return firestoreRecords.length;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, path);
+    } catch {
+      // Ignore if local API unavailable
     }
+
+    this.memorySites = nextMap;
+
+    // Replace IndexedDB sites store with synced snapshot + starter sites
+    const idb = await this.openDb();
+    if (idb) {
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = idb.transaction(SITES_STORE, 'readwrite');
+          const store = tx.objectStore(SITES_STORE);
+          store.clear();
+          for (const site of nextMap.values()) {
+            store.put(site);
+          }
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+    }
+
+    try {
+      localStorage.setItem(LAST_SYNC_STORAGE_KEY, String(Date.now()));
+    } catch {
+      // Ignore storage errors
+    }
+
+    return syncedCount;
   }
 
   async upsertLocalSite(site: IndexedSiteRecord): Promise<void> {

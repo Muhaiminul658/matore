@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Code2, ExternalLink, FileText, Globe, X } from 'lucide-react';
 import { edgeEngine } from '../services/edgeEngine';
 import type { UnifiedSearchResult } from '../services/searchService';
-import { toSafeHttpUrl } from '../utils/domainUtils';
+import { extractDomainFromResultUrl, toSafeHttpUrl } from '../utils/domainUtils';
 
 interface PageReaderModalProps {
   result: UnifiedSearchResult | null;
@@ -33,14 +33,6 @@ function getWikipediaSlug(rawUrl: string): string | null {
   return null;
 }
 
-function extractHostname(rawUrl: string): string | null {
-  try {
-    return new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`)
-      .hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-}
 
 export const PageReaderModal: React.FC<PageReaderModalProps> = ({
   result,
@@ -77,8 +69,12 @@ export const PageReaderModal: React.FC<PageReaderModalProps> = ({
     const controller = new AbortController();
 
     // 1. Check if this Matore-indexed domain hosts custom HTML/CSS/SVG files via File Manager
-    const host = extractHostname(result.url);
-    if (result.source === 'edge' && host) {
+    const host = extractDomainFromResultUrl(result.url, result.displayDomain);
+    const isConTarget =
+      result.isConDomain ||
+      result.displayDomain.endsWith('.con') ||
+      host.endsWith('.con');
+    if ((result.source === 'edge' || isConTarget) && host) {
       fetch(`/api/hosted-manifest/${encodeURIComponent(host)}`, {
         signal: controller.signal,
       })
@@ -165,19 +161,26 @@ export const PageReaderModal: React.FC<PageReaderModalProps> = ({
     result.isConDomain ||
     result.displayDomain.endsWith('.con') ||
     result.url.includes('.con');
-  const cleanDomain = (extractHostname(result.url) || result.displayDomain)
-    .replace(/^https?:\/\//i, '')
-    .split('/')[0]
-    .toLowerCase();
+  const cleanDomain = extractDomainFromResultUrl(
+    result.url,
+    result.displayDomain
+  );
 
-  const rawDestinationUrl = isCon
-    ? `/hosted/${cleanDomain}/`
-    : (!result.isConDomain && result.targetUrl
+  const rawDestinationUrl =
+    isCon && cleanDomain
+      ? `/hosted/${encodeURIComponent(cleanDomain)}/`
+      : !result.isConDomain && result.targetUrl
       ? result.targetUrl
-      : result.targetUrl || result.url);
-  const safeDestinationUrl = isCon
-    ? `/hosted/${cleanDomain}/`
-    : toSafeHttpUrl(rawDestinationUrl);
+      : result.targetUrl || result.url;
+  const safeDestinationUrl =
+    isCon && cleanDomain
+      ? `/hosted/${encodeURIComponent(cleanDomain)}/`
+      : toSafeHttpUrl(rawDestinationUrl);
+
+  const iconLookupUrl =
+    isCon && cleanDomain
+      ? `https://${cleanDomain}`
+      : safeDestinationUrl || result.url;
 
   const hasHostedWebsite = Boolean(hostedEntryUrl || deviceBundleHtml || isCon);
 
@@ -205,11 +208,9 @@ export const PageReaderModal: React.FC<PageReaderModalProps> = ({
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            {!iconFailed && (safeDestinationUrl || result.url) ? (
+            {!iconFailed && iconLookupUrl ? (
               <img
-                src={`/api/site-icon?url=${encodeURIComponent(
-                  safeDestinationUrl || result.url
-                )}`}
+                src={`/api/site-icon?url=${encodeURIComponent(iconLookupUrl)}`}
                 alt=""
                 onError={() => setIconFailed(true)}
                 className="w-4 h-4 rounded-sm object-contain shrink-0"

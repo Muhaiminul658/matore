@@ -469,7 +469,7 @@ export const MtailApp: React.FC<MtailAppProps> = ({
                 </h1>
                 <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
                   Create your free <span className="font-mono">@mtail.com</span> or{' '}
-                  <span className="font-mono">@mtail.con</span> account with Google verification, or sign in to open your inbox.
+                  <span className="font-mono">@mtail.con</span> account with Email, Phone, or Google verification, or sign in to open your inbox.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3">

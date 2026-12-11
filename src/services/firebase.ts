@@ -40,22 +40,74 @@ if (typeof window !== 'undefined') {
   void testConnection();
 }
 
+export function isUnauthorizedDomainError(error: unknown): boolean {
+  if (!error) return false;
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    code === 'auth/unauthorized-domain' ||
+    msg.includes('auth/unauthorized-domain')
+  );
+}
+
+export function isLikelyExternalHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host.endsWith('.onrender.com') ||
+    (!host.includes('localhost') &&
+      !host.includes('127.0.0.1') &&
+      !host.endsWith('.run.app') &&
+      !host.endsWith('.firebaseapp.com') &&
+      !host.endsWith('.web.app'))
+  );
+}
+
 export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  void ensureUserProfile(result.user).catch((err) => {
-    console.warn('Profile sync warning on signInWithGoogle:', err);
-  });
-  return result.user;
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    void ensureUserProfile(result.user).catch((err) => {
+      console.warn('Profile sync warning on signInWithGoogle:', err);
+    });
+    return result.user;
+  } catch (error) {
+    if (isUnauthorizedDomainError(error)) {
+      const host =
+        typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      const wrapped = new Error(
+        `Google Sign-In requires "${host}" to be added in Firebase Console → Authentication → Settings → Authorized domains. Use your Matore Account (@mtail.com / @mtail.con) to continue right away without Google.`
+      ) as Error & { code?: string };
+      wrapped.code = 'auth/unauthorized-domain';
+      throw wrapped;
+    }
+    throw error;
+  }
 }
 
 export async function verifyWithGooglePopup(): Promise<User> {
   const verifyProvider = new GoogleAuthProvider();
   verifyProvider.setCustomParameters({ prompt: 'select_account' });
-  const result = await signInWithPopup(auth, verifyProvider);
-  void ensureUserProfile(result.user).catch((err) => {
-    console.warn('Profile sync warning on verifyWithGooglePopup:', err);
-  });
-  return result.user;
+  try {
+    const result = await signInWithPopup(auth, verifyProvider);
+    void ensureUserProfile(result.user).catch((err) => {
+      console.warn('Profile sync warning on verifyWithGooglePopup:', err);
+    });
+    return result.user;
+  } catch (error) {
+    if (isUnauthorizedDomainError(error)) {
+      const host =
+        typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      const wrapped = new Error(
+        `Google popup is blocked on "${host}" (auth/unauthorized-domain). Switched to Email or Phone verification below.`
+      ) as Error & { code?: string };
+      wrapped.code = 'auth/unauthorized-domain';
+      throw wrapped;
+    }
+    throw error;
+  }
 }
 
 export async function logOut(): Promise<void> {

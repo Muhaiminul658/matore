@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Code2,
+  ExternalLink,
   Eye,
   FileCode,
   FileImage,
@@ -410,6 +411,13 @@ export const SiteFileManager: React.FC<SiteFileManagerProps> = ({
           );
           break;
         }
+        const safeUploadName =
+          file.name
+            .trim()
+            .replace(/\s+/g, '-')
+            .replace(/[^a-zA-Z0-9._-]/g, '-')
+            .replace(/-+/g, '-')
+            .replace(/^-+/, '') || 'page.html';
         const buf = await file.arrayBuffer();
         const b64 = arrayBufferToBase64(buf);
         const res = await fetch(
@@ -421,7 +429,7 @@ export const SiteFileManager: React.FC<SiteFileManagerProps> = ({
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({
-              path: file.name,
+              path: safeUploadName,
               contentBase64: b64,
             }),
           }
@@ -474,7 +482,7 @@ export const SiteFileManager: React.FC<SiteFileManagerProps> = ({
   };
 
   const usedPercent = Math.min(100, Math.round((usedBytes / MAX_BYTES) * 100));
-  const hasIndexHtml = files.some((f) => f.path.toLowerCase().endsWith('.html'));
+  const hasIndexHtml = files.some((f) => /\.html?$/i.test(f.path));
 
   return (
     <div className="space-y-6">
@@ -505,6 +513,18 @@ export const SiteFileManager: React.FC<SiteFileManagerProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {site.visibility === 'public' && (site.isConDomain || hasIndexHtml) && (
+              <a
+                href={`/hosted/${encodeURIComponent(site.normalizedDomain)}/`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Open Live Site</span>
+              </a>
+            )}
+
             {hasIndexHtml && (
               <button
                 type="button"

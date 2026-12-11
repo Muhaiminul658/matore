@@ -28,7 +28,11 @@ import { useFirebase } from '../context/FirebaseContext';
 import { useMatoreAccount } from '../context/MatoreAccountContext';
 import type { IndexedSiteRecord } from '../data/starterSites';
 import { edgeEngine } from '../services/edgeEngine';
-import { db } from '../services/firebase';
+import {
+  db,
+  isLikelyExternalHost,
+  isUnauthorizedDomainError,
+} from '../services/firebase';
 import { handleFirestoreError, OperationType } from '../services/firestoreErrors';
 import type { UnifiedSearchResult } from '../services/searchService';
 import {
@@ -191,7 +195,7 @@ export const WebmasterConsole: React.FC<WebmasterConsoleProps> = ({
             }
           });
         } catch (error) {
-          handleFirestoreError(error, OperationType.LIST, path);
+          console.warn('Firestore owner sites fetch warning:', error);
         }
       }
 
@@ -275,6 +279,14 @@ export const WebmasterConsole: React.FC<WebmasterConsoleProps> = ({
     try {
       await signIn();
     } catch (error) {
+      if (isUnauthorizedDomainError(error)) {
+        const host =
+          typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Google Sign-In is blocked because "${host}" is not yet in Firebase Authorized Domains. Sign in or create a Matore Account (@mtail) below to manage your .con sites right now.`
+        );
+        return;
+      }
       const msg =
         error instanceof Error ? error.message : 'Unable to sign in right now.';
       if (!msg.includes('popup-closed-by-user')) {
@@ -647,28 +659,68 @@ export const WebmasterConsole: React.FC<WebmasterConsoleProps> = ({
             </div>
 
             {authError && (
-              <p className="text-sm text-red-600 dark:text-red-400" role="alert">
+              <div
+                role="alert"
+                className="text-xs sm:text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-xl px-3.5 py-2.5 leading-relaxed"
+              >
                 {authError}
-              </p>
+              </div>
             )}
 
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                disabled={authLoading}
-                onClick={() => void handleSignIn()}
-                className="inline-flex items-center justify-center gap-2.5 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors disabled:opacity-60"
-              >
-                <span>{authLoading ? 'Signing in...' : 'Sign in with Google'}</span>
-              </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {isLikelyExternalHost() ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuthModal('signin')}
+                    className="inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors"
+                  >
+                    Sign in with Matore Account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuthModal('signup')}
+                    className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-sm font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                  >
+                    Create Account
+                  </button>
+                  <button
+                    type="button"
+                    disabled={authLoading}
+                    onClick={() => void handleSignIn()}
+                    className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-60"
+                  >
+                    {authLoading ? 'Signing in...' : 'Google Sign-In'}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={authLoading}
+                    onClick={() => void handleSignIn()}
+                    className="inline-flex items-center justify-center gap-2.5 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors disabled:opacity-60"
+                  >
+                    <span>{authLoading ? 'Signing in...' : 'Sign in with Google'}</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => onOpenAuthModal('signup')}
-                className="inline-flex items-center justify-center px-5 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-sm font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
-              >
-                Use Matore Account
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuthModal('signin')}
+                    className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-sm font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                  >
+                    Matore Account
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuthModal('signup')}
+                    className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-sm font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                  >
+                    Create Account
+                  </button>
+                </>
+              )}
             </div>
           </div>
         ) : fileManagerSite ? (

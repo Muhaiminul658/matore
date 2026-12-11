@@ -1,20 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Globe } from 'lucide-react';
 import type { UnifiedSearchResult } from '../services/searchService';
-import { toSafeHttpUrl } from '../utils/domainUtils';
+import { extractDomainFromResultUrl, toSafeHttpUrl } from '../utils/domainUtils';
 
 interface SearchResultItemProps {
   result: UnifiedSearchResult;
   onOpenResult?: (result: UnifiedSearchResult) => void;
-}
-
-function getHostname(rawUrl: string): string {
-  try {
-    return new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`)
-      .hostname;
-  } catch {
-    return '';
-  }
 }
 
 export const SearchResultItem: React.FC<SearchResultItemProps> = ({
@@ -29,21 +20,23 @@ export const SearchResultItem: React.FC<SearchResultItemProps> = ({
 
   const rawHref =
     !isConDomain && result.targetUrl ? result.targetUrl : result.url;
-  const hostname = getHostname(rawHref) || result.displayDomain;
-  const cleanDomain = hostname.replace(/^https?:\/\//i, '').split('/')[0].toLowerCase();
+  const cleanDomain = extractDomainFromResultUrl(rawHref, result.displayDomain);
 
   useEffect(() => {
     setFaviconFailed(false);
-  }, [rawHref]);
+  }, [rawHref, cleanDomain]);
 
+  const iconTarget =
+    isConDomain && cleanDomain ? `https://${cleanDomain}` : rawHref;
   const iconUrl =
-    hostname && !faviconFailed
-      ? `/api/site-icon?url=${encodeURIComponent(rawHref)}`
+    cleanDomain && !faviconFailed
+      ? `/api/site-icon?url=${encodeURIComponent(iconTarget)}`
       : '';
 
-  const destinationHref = isConDomain
-    ? `/hosted/${cleanDomain}/`
-    : (toSafeHttpUrl(rawHref) || '#');
+  const destinationHref =
+    isConDomain && cleanDomain
+      ? `/hosted/${encodeURIComponent(cleanDomain)}/`
+      : (toSafeHttpUrl(rawHref) || '#');
 
   return (
     <article className="group py-3.5">

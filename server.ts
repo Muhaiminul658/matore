@@ -793,16 +793,39 @@ function renderDefaultConSiteHtml(domain: string, info: ConSiteInfo): string {
 </html>`;
 }
 
-function buildInlineHostedBundleHtml(domain: string, preferredOwnerId?: string): string | null {
-  const files = preferredOwnerId
-    ? store.siteFiles.filter((f) => f.ownerId === preferredOwnerId && f.domain === domain)
-    : store.siteFiles.filter((f) => f.domain === domain);
-  const indexRec =
+function resolveDomainFilesWithFallback(
+  domain: string,
+  preferredOwnerId?: string
+): { resolvedDomain: string; files: SiteFileRecord[] } {
+  const candidates = domain.startsWith('www.')
+    ? [domain, domain.slice(4)]
+    : [domain, `www.${domain}`];
+
+  for (const cand of candidates) {
+    const matched = preferredOwnerId
+      ? store.siteFiles.filter((f) => f.ownerId === preferredOwnerId && f.domain === cand)
+      : store.siteFiles.filter((f) => f.domain === cand);
+    if (matched.length > 0) {
+      return { resolvedDomain: cand, files: matched };
+    }
+  }
+  return { resolvedDomain: domain, files: [] };
+}
+
+function findEntryHtmlFile(files: SiteFileRecord[]): SiteFileRecord | undefined {
+  return (
     files.find((f) => f.path.toLowerCase() === 'index.html') ||
-    files.find((f) => f.path.toLowerCase().endsWith('.html'));
+    files.find((f) => f.path.toLowerCase() === 'index.htm') ||
+    files.find((f) => /\.html?$/i.test(f.path))
+  );
+}
+
+function buildInlineHostedBundleHtml(domain: string, preferredOwnerId?: string): string | null {
+  const { resolvedDomain, files } = resolveDomainFilesWithFallback(domain, preferredOwnerId);
+  const indexRec = findEntryHtmlFile(files);
   if (!indexRec) return null;
 
-  const loc = resolveConfinedSiteFile(indexRec.ownerId, domain, indexRec.path);
+  const loc = resolveConfinedSiteFile(indexRec.ownerId, resolvedDomain, indexRec.path);
   if (!loc || !fs.existsSync(loc.filePath)) return null;
 
   let html = fs.readFileSync(loc.filePath, 'utf8');
@@ -815,7 +838,7 @@ function buildInlineHostedBundleHtml(domain: string, preferredOwnerId?: string):
     const cleanRef = hrefMatch[1].replace(/^\.\//, '').replace(/^\//, '').split('?')[0];
     const match = files.find((f) => f.path === cleanRef);
     if (!match) return tag;
-    const cssLoc = resolveConfinedSiteFile(match.ownerId, domain, match.path);
+    const cssLoc = resolveConfinedSiteFile(match.ownerId, resolvedDomain, match.path);
     if (!cssLoc || !fs.existsSync(cssLoc.filePath)) return tag;
     const cssText = escapeInlineClosingTag(fs.readFileSync(cssLoc.filePath, 'utf8'), 'style');
     return `<style>\n${cssText}\n</style>`;
@@ -827,7 +850,7 @@ function buildInlineHostedBundleHtml(domain: string, preferredOwnerId?: string):
       const cleanRef = src.replace(/^\.\//, '').replace(/^\//, '').split('?')[0];
       const match = files.find((f) => f.path === cleanRef);
       if (!match) return tag;
-      const jsLoc = resolveConfinedSiteFile(match.ownerId, domain, match.path);
+      const jsLoc = resolveConfinedSiteFile(match.ownerId, resolvedDomain, match.path);
       if (!jsLoc || !fs.existsSync(jsLoc.filePath)) return tag;
       const jsText = escapeInlineClosingTag(fs.readFileSync(jsLoc.filePath, 'utf8'), 'script');
       return `<script>\n${jsText}\n</script>`;
@@ -841,7 +864,7 @@ function buildInlineHostedBundleHtml(domain: string, preferredOwnerId?: string):
       const cleanRef = src.replace(/^\.\//, '').replace(/^\//, '').split('?')[0];
       const match = files.find((f) => f.path === cleanRef);
       if (!match || match.sizeBytes > 512 * 1024) return full;
-      const imgLoc = resolveConfinedSiteFile(match.ownerId, domain, match.path);
+      const imgLoc = resolveConfinedSiteFile(match.ownerId, resolvedDomain, match.path);
       if (!imgLoc || !fs.existsSync(imgLoc.filePath)) return full;
       const rawBuf = fs.readFileSync(imgLoc.filePath);
       const mime = match.mimeType.split(';')[0];
@@ -2595,24 +2618,28 @@ async function startServer() {
       return;
     }
 
-    const domainFiles = store.siteFiles.filter((f) => f.domain === domain);
-    const entry =
-      domainFiles.find((f) => f.path.toLowerCase() === 'index.html') ||
-      domainFiles.find((f) => f.path.toLowerCase().endsWith('.html'));
+    const { resolvedDomain, files: domainFiles } = resolveDomainFilesWithFallback(domain);
+    const entry = findEntryHtmlFile(domainFiles);
 
+    const bareDomain = domain.replace(/^www\./, '');
     const isCon =
       domain.endsWith('.con') ||
-      Boolean(BUILTIN_CON_SITES[domain]) ||
-      store.customSites.some((s) => s.normalizedDomain === domain);
+      Boolean(BUILTIN_CON_SITES[domain] || BUILTIN_CON_SITES[bareDomain]) ||
+      store.customSites.some(
+        (s) => s.normalizedDomain === domain || s.normalizedDomain === bareDomain
+      );
 
     if (entry) {
       const updatedAtMs = domainFiles.reduce(
         (max, f) => (f.updatedAtMs > max ? f.updatedAtMs : max),
         0
       );
+      const isRootEntry =
+        entry.path.toLowerCase() === 'index.html' ||
+        entry.path.toLowerCase() === 'index.htm';
       res.json({
         hasHostedSite: true,
-        entryUrl: `/hosted/${domain}/${entry.path === 'index.html' ? '' : entry.path}`,
+        entryUrl: `/hosted/${resolvedDomain}/${isRootEntry ? '' : entry.path}`,
         hasCustomFiles: true,
         filesCount: domainFiles.length,
         updatedAtMs,
@@ -2641,10 +2668,13 @@ async function startServer() {
       return;
     }
 
+    const bareDomain = domain.replace(/^www\./, '');
     const isCon =
       domain.endsWith('.con') ||
-      Boolean(BUILTIN_CON_SITES[domain]) ||
-      store.customSites.some((s) => s.normalizedDomain === domain);
+      Boolean(BUILTIN_CON_SITES[domain] || BUILTIN_CON_SITES[bareDomain]) ||
+      store.customSites.some(
+        (s) => s.normalizedDomain === domain || s.normalizedDomain === bareDomain
+      );
 
     const entryHtml = buildInlineHostedBundleHtml(domain);
     if (entryHtml) {
@@ -2659,7 +2689,10 @@ async function startServer() {
     if (isCon) {
       const siteInfo: ConSiteInfo =
         BUILTIN_CON_SITES[domain] ||
-        store.customSites.find((s) => s.normalizedDomain === domain) || {
+        BUILTIN_CON_SITES[bareDomain] ||
+        store.customSites.find(
+          (s) => s.normalizedDomain === domain || s.normalizedDomain === bareDomain
+        ) || {
           displayName: `${domain} — Hosted Website`,
           description:
             'Discover this .con domain hosted on the sandboxed Matore Network.',
@@ -2682,17 +2715,20 @@ async function startServer() {
     rawWildcard: string,
     res: Response
   ): void {
+    const bareDomain = domain.replace(/^www\./, '');
     const isCon =
       domain.endsWith('.con') ||
-      Boolean(BUILTIN_CON_SITES[domain]) ||
-      store.customSites.some((s) => s.normalizedDomain === domain);
+      Boolean(BUILTIN_CON_SITES[domain] || BUILTIN_CON_SITES[bareDomain]) ||
+      store.customSites.some(
+        (s) => s.normalizedDomain === domain || s.normalizedDomain === bareDomain
+      );
 
     const cleanWildcard = rawWildcard.trim().replace(/^\/+/, '');
     const targetPath = cleanWildcard || 'index.html';
     const pathCheck = validateSafeRelativeFilePath(targetPath);
 
-    // 1. Check if owner/admin uploaded custom files for this domain
-    const domainFiles = store.siteFiles.filter((f) => f.domain === domain);
+    // 1. Check if owner/admin uploaded custom files for this domain (or www./root sibling)
+    const { resolvedDomain, files: domainFiles } = resolveDomainFilesWithFallback(domain);
     if (domainFiles.length > 0) {
       let fileRec: SiteFileRecord | undefined;
       if (pathCheck.valid) {
@@ -2701,20 +2737,18 @@ async function startServer() {
         );
       }
       if (!fileRec && !cleanWildcard) {
-        fileRec =
-          domainFiles.find((f) => f.path.toLowerCase() === 'index.html') ||
-          domainFiles.find((f) => f.path.toLowerCase().endsWith('.html'));
+        fileRec = findEntryHtmlFile(domainFiles);
       }
 
       if (fileRec) {
-        const loc = resolveConfinedSiteFile(fileRec.ownerId, domain, fileRec.path);
+        const loc = resolveConfinedSiteFile(fileRec.ownerId, resolvedDomain, fileRec.path);
         if (loc && fs.existsSync(loc.filePath)) {
           res.setHeader('Content-Type', fileRec.mimeType);
           res.setHeader('X-Content-Type-Options', 'nosniff');
           res.setHeader('Access-Control-Allow-Origin', '*');
           res.setHeader(
             'Content-Security-Policy',
-            "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src https: http: 'unsafe-inline'; script-src https: http: 'unsafe-inline'; img-src https: http: data: blob:; font-src https: http: data:; connect-src https: http:;"
+            "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; default-src https: http: data: blob: 'unsafe-inline' 'unsafe-eval'; style-src https: http: 'unsafe-inline'; script-src https: http: 'unsafe-inline' 'unsafe-eval'; img-src https: http: data: blob:; font-src https: http: data:; media-src https: http: data: blob:; connect-src https: http:;"
           );
           res.sendFile(loc.filePath);
           return;
@@ -2726,7 +2760,10 @@ async function startServer() {
     if (!cleanWildcard && isCon) {
       const siteInfo: ConSiteInfo =
         BUILTIN_CON_SITES[domain] ||
-        store.customSites.find((s) => s.normalizedDomain === domain) || {
+        BUILTIN_CON_SITES[bareDomain] ||
+        store.customSites.find(
+          (s) => s.normalizedDomain === domain || s.normalizedDomain === bareDomain
+        ) || {
           displayName: `${domain} — Hosted Website`,
           description:
             'Discover this .con domain hosted on the sandboxed Matore Network.',

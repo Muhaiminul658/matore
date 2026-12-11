@@ -14,6 +14,10 @@ import {
   useMatoreAccount,
   type MatoreAccount,
 } from '../context/MatoreAccountContext';
+import {
+  isLikelyExternalHost,
+  isUnauthorizedDomainError,
+} from '../services/firebase';
 
 interface MatoreAuthModalProps {
   open: boolean;
@@ -88,10 +92,13 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
 
   const [recoveryPhone, setRecoveryPhone] = useState('');
   const [recoveryEmailInput, setRecoveryEmailInput] = useState('');
-  const [verificationMethod, setVerificationMethod] = useState<'google' | 'direct'>('google');
+  const [verificationMethod, setVerificationMethod] = useState<'google' | 'direct'>(
+    () => (isLikelyExternalHost() ? 'direct' : 'google')
+  );
   const [verifiedEmail, setVerifiedEmail] = useState('');
   const [maskedContact, setMaskedContact] = useState('');
   const [verificationToken, setVerificationToken] = useState('');
+  const [googleDomainBlocked, setGoogleDomainBlocked] = useState(false);
 
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -104,8 +111,9 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
     setMode(initialMode);
     setStep(1);
     setError(null);
+    setGoogleDomainBlocked(false);
     setRecoveryEmailInput('');
-    setVerificationMethod('google');
+    setVerificationMethod(isLikelyExternalHost() ? 'direct' : 'google');
     setVerifiedEmail('');
     setMaskedContact('');
     setVerificationToken('');
@@ -173,12 +181,16 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
 
   const handleGoogleContinue = async () => {
     setError(null);
+    setGoogleDomainBlocked(false);
     setLoading(true);
     try {
       await signInWithGoogle();
       onClose();
       onSuccess?.();
     } catch (err) {
+      if (isUnauthorizedDomainError(err)) {
+        setGoogleDomainBlocked(true);
+      }
       const msg =
         err instanceof Error ? err.message : 'Google sign-in failed.';
       if (!msg.includes('popup-closed-by-user')) {
@@ -340,6 +352,9 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
     try {
       await completeGoogleVerification(googleUser);
     } catch (err) {
+      if (isUnauthorizedDomainError(err)) {
+        setVerificationMethod('direct');
+      }
       setError(
         err instanceof Error ? err.message : 'Unable to verify Google account.'
       );
@@ -355,6 +370,9 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
       const verifiedUser = await verifyGoogleAccount();
       await completeGoogleVerification(verifiedUser);
     } catch (err) {
+      if (isUnauthorizedDomainError(err)) {
+        setVerificationMethod('direct');
+      }
       const msg =
         err instanceof Error ? err.message : 'Google verification failed.';
       if (!msg.includes('popup-closed-by-user')) {
@@ -605,12 +623,28 @@ export const MatoreAuthModal: React.FC<MatoreAuthModalProps> = ({
                 </div>
 
                 {error && (
-                  <p
-                    className="text-xs text-red-600 dark:text-red-400"
+                  <div
+                    className="rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 px-3 py-2.5 space-y-2"
                     role="alert"
                   >
-                    {error}
-                  </p>
+                    <p className="text-xs text-red-700 dark:text-red-300 leading-relaxed">
+                      {error}
+                    </p>
+                    {googleDomainBlocked && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError(null);
+                          setGoogleDomainBlocked(false);
+                          setStep(1);
+                          setMode('signup');
+                        }}
+                        className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                      >
+                        Create a Matore Account (@mtail.com / @mtail.con) instead →
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 <div className="flex items-center justify-between pt-2">
